@@ -532,6 +532,13 @@ class power_check_boxes(QWidget):
 
     def update(self, remote_values):
         """Update the display without sending commands to the QRF."""
+        if "STATUS" not in remote_values:
+            print(
+                f"MOGlabs QRF: missing STATUS; "
+                f"received {remote_values!r}"
+            )
+            return  # Preserve the previous displayed state.
+
         state = int(remote_values["STATUS"])
 
         self.signal = bool(state & 1)
@@ -1183,6 +1190,9 @@ class MOGLabs_QRF_Worker(Worker):
                 self.PIDstatus[channel]=False
                 ask=self.dev.ask(f'PID,STATUS,{channel+1}')
             self.restore_imaging_am(2)
+            if self.device_name == "QRF_Blue":
+                self.dev.cmd("ON,3,ALL")
+                print("Blue Imaging QRF: RF output kept ON")
                 # print(f'PID of channel {channel} is {str(ask)}')
         self._set_qrf_phase('manual')
 
@@ -1816,6 +1826,15 @@ class MOGLabs_QRF_Worker(Worker):
 
                 self.restore_imaging_am(2)
 
+
+        # Keep Blue Imaging RF running between shots.
+        if self.device_name == "QRF_Blue" and self.dev is not None:
+            self.restore_imaging_am(2)
+            self.dev.cmd("ON,3,ALL")
+
+            print(
+                "Blue Imaging QRF: RF signal and amplifier ON between shots"
+            )
 
         self._set_qrf_phase('manual')
 

@@ -330,9 +330,12 @@ class SpectrumAWG(Device):
             output.do_checks()
 
             change_times = output.get_change_times()
-            group.require_group(output.connection)
-            group[output.connection].require_group("sample")
-            group[output.connection].require_group("labels")
+            channel_group = group.require_group(output.connection)
+
+            if "sample" not in channel_group:
+                channel_group.create_group("sample", track_order=True)
+
+            channel_group.require_group("labels")
 
             for i,t in enumerate(np.sort(change_times)):
 
@@ -358,6 +361,7 @@ class SpectrumAWG(Device):
                     group[output.connection].attrs[str(i)] = output.instructions[t][:-1]
                     if output.instructions[t][-1] is not None:
                         group[output.connection]["labels"].attrs[str(i)] = output.instructions[t][-1]
+
 
         
 if __name__=="__main__":

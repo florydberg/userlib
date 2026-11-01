@@ -9,10 +9,10 @@ from datetime import datetime
 import threading
 from .spectrum_card_waveform_generation_tool import SpectrumCardWaveformTool
 import time
-
+import hashlib
 debugging_mode=True
 reordering_mode = 0
-dds_mode=True
+dds_mode=False
 
 naked_eye = 1
 
@@ -620,10 +620,23 @@ class SpectrumAWGWorker(Worker):
 
                         data_combined= np.zeros(num_samples*self.ch_num, dtype=np.int16)
 
-                        instruction_label=group['0']["labels"].attrs[index_h5]
+                        instruction_label = group["0"]["labels"].attrs[index_h5]
                         print(instruction_label)
 
-                        instruction_hash = hash(instruction_label) # Generate the hash
+                        # Identify the waveform by its actual samples on both channels.
+                        waveform_hash = hashlib.sha256()
+
+                        for ch in self.channels:
+                            channel_data = np.asarray(
+                                group[ch]["sample"].attrs[index_h5],
+                                dtype=np.int16,
+                            )
+
+                            waveform_hash.update(ch.encode("ascii"))
+                            waveform_hash.update(str(channel_data.shape).encode("ascii"))
+                            waveform_hash.update(channel_data.tobytes())
+
+                        instruction_hash = ("samples", waveform_hash.digest())
 
                         if instruction_hash in self.smart_cache:
                             memory_index = self.smart_cache[instruction_hash]

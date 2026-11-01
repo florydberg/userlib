@@ -367,7 +367,7 @@ if True: # === AWG Tweezer Embedding ===
             crest = 32767 / np.sqrt(np.mean(signal ** 2))
             print(f"Crest factor: {crest:.3f}")
         return np.int16(signal)
-
+    
     def standing_wave_equalized(frequencies, num_samples, duration, print_crest_factor=False):
         fs = num_samples / duration
         freq_bins = np.fft.rfftfreq(num_samples, d=1/fs)

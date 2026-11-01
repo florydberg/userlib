@@ -29,17 +29,20 @@ occupancy_queue = queue.Queue(maxsize=1)
 NROWS = 6
 NCOLS = 6
 
-X0 = 107
-Y0 = 94
 
-DX = 18
-DY = 18
+X0 = 130
+Y0 = 117
+DX = 9
+DY = 9
 
 TRAY = 3
-THRESHOLD = 300.0
+THRESHOLD = 400.0
 
 BACKGROUND_CENTER = (130, 120)
 BACKGROUND_RADIUS = 55
+
+SHOW_ORCA_IMAGE_IN_BLACS = False
+
 
 class FastOccupancyDetector:
 
@@ -224,6 +227,60 @@ threading.Thread(
     target=occupancy_publisher,
     daemon=True
 ).start()
+
+# ============================================================
+# MANUAL TEST: Send fake ORCA occupancy to C++ rearrangement
+# ============================================================
+
+ENABLE_FAKE_OCCUPANCY_TEST = True
+
+FAKE_OCCUPANCY = "111010000101111011101101000100100001"
+
+
+def fake_occupancy_test_listener():
+    context = zmq.Context.instance()
+    socket = context.socket(zmq.REP)
+    socket.bind("tcp://127.0.0.1:5558")
+
+    print("[ORCA TEST] Listening on port 5558", flush=True)
+
+    while True:
+        command = socket.recv_string()
+
+        if command != "TEST":
+            socket.send_string("Unknown command")
+            continue
+
+        try:
+            # First arm C++ and restore the initial 6x6 hologram.
+            occupancy_queue.put(b"ARM", timeout=2.0)
+
+            # Give the C++ sorter time to process ARM.
+            import time
+            time.sleep(0.5)
+
+            # Send fake occupancy through the existing publisher.
+            occupancy_queue.put(
+                (FAKE_OCCUPANCY.encode("ascii"), None),
+                timeout=2.0
+            )
+
+            print(
+                f"[ORCA TEST] Queued fake occupancy: {FAKE_OCCUPANCY}",
+                flush=True
+            )
+
+            socket.send_string("Fake occupancy queued")
+
+        except queue.Full:
+            socket.send_string("ERROR: Occupancy queue full")
+
+
+if ENABLE_FAKE_OCCUPANCY_TEST:
+    threading.Thread(
+        target=fake_occupancy_test_listener,
+        daemon=True
+    ).start()
 class DCAM_Camera(object):
     """The backend hardware interface class for the DCAMCamera.
     
@@ -726,12 +783,14 @@ class DCAMCameraWorker(IMAQdxCameraWorker):
         self.save_images()
 
         # If the images are all the same shape, send them to the GUI for display:
-        try:
-            image_block = np.stack(self.images)
-        except ValueError:
-            print("Cannot display images in the GUI, they are not all the same shape")
-        else:
-            self._send_image_to_parent(image_block)
+        # Show ORCA shot images in BLACS only when enabled.
+        if SHOW_ORCA_IMAGE_IN_BLACS:
+            try:
+                image_block = np.stack(self.images)
+            except ValueError:
+                print("Cannot display images in the GUI, they are not all the same shape")
+            else:
+                self._send_image_to_parent(image_block)
 
         self.images = None
         self.n_images = None

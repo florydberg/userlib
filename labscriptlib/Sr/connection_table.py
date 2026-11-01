@@ -2,7 +2,7 @@ from labscript import *
 ######################
 
 p=0 #Pulseblaster
-awg=0#AWG
+awg=1 #AWG
 f=1 #FPGA
 se=0 #secondary FPGA
 mb=1 #MogLabsBlue
@@ -517,8 +517,8 @@ if awg:
     from user_devices.SpectrumAWG.labscript_devices import SpectrumAWG, AWGOutput, AWG_IO
 
     # # Create the AWG device
-    Awg_sampleRate=1.25e9
-    awg = SpectrumAWG('awg', device_path="/dev/spcm0", timeout=5000, generation_mode='sequence', memory_segments=2000, sample_rate=Awg_sampleRate)
+    Awg_sampleRate=1.024e9
+    awg = SpectrumAWG('awg', device_path="/dev/spcm0", timeout=5000, generation_mode='sequence', memory_segments=1024, sample_rate=Awg_sampleRate)
     Vertical=AWGOutput("Vertical", awg, "1", main_board, trigger_connection= 'awg_trigger', channel_amplitude = 2000)
     Horizontal=AWGOutput("Horizontal", awg, "0", main_board, trigger_connection = 'awg_trigger', channel_amplitude = 2000)
     # awg_end_flag = Trigger('awg_end_flag', awg, 'X0')  # X0 = multipurpose I/O line
@@ -554,6 +554,8 @@ if __name__ == '__main__':
     t=0
     dt=main_board.time_step #1mu second
     Shutter_Blue.go_low(t)
+
+    
     # Andor_Camera.enable_cooldown(temperature_setpoint=-60, water_cooling=False, wait_until_stable=False)
     if mb:
         from user_devices.MOGlabsQRF.mogdevice import MOGDevice  #Blue MOGLABS QRF

@@ -22,135 +22,314 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
-import os
-
 
 
 # =============================================================================
 # CONFIGURATION
+# =============================================================================
+#
+# EXPERIMENT MODES
+# ----------------
+# The experiment mode is selected in RUNMANAGER, not here:
+#
+#   MJ0 spectroscopy:
+#       MJ0_Spectroscopy = True
+#
+#   MJ1 spectroscopy:
+#       MJ1_Spectroscopy = True
+#
+#   Release and recapture:
+#       release_recapture = True
+#
+#   Rearrangement:
+#       rearrangement = True
+#
+#   Normal fluorescence scan:
+#       MJ0_Spectroscopy = False
+#       MJ1_Spectroscopy = False
+#       release_recapture = False
+#
+# IMPORTANT:
+#   The corresponding spectroscopy/survival plots are selected
+#   automatically from these globals inside main().
+#
+#   When MJ0, MJ1, or release_recapture is enabled, main()
+#   returns after producing the spectroscopy/survival plots.
+#   The normal fluorescence plotting options will not execute.
+#   
+# =============================================================================
 
-# sem == standard error of the mean
+
+# =============================================================================
+# 1. TWEEZER ARRAY CONFIGURATION
 # =============================================================================
 
 N_TWEEZERS = 36
+One_D = True
+# Which tweezers to include in individual survival plots.
+# Numbering is 1-based: TW 1 to TW 36.
 TWEEZERS_TO_PLOT = list(range(1, N_TWEEZERS + 1))
-# TWEEZERS_TO_PLOT = [1,7,13,19,25,31]  # solo alcuni
-# TWEEZERS_TO_PLOT = [1,2,3,4,5,6]  # solo alcuni
-#TWEEZERS_TO_PLOT = [33]                  # un solo tweezer
+#TWEEZERS_TO_PLOT = list(range(4, 20))
+
+# Examples:
+# TWEEZERS_TO_PLOT = [1, 7, 13, 19, 25, 31]
+# TWEEZERS_TO_PLOT = [1, 2, 3, 4, 5, 6]
+# TWEEZERS_TO_PLOT = [33]
+
+# =============================================================================
+# 2. GENERAL PLOTTING AND FILE OUTPUT
+# =============================================================================
+
+SAVE_PLOTS = True
+SAVE_CSV = False
+
+# General fluorescence plots (normal N-D scan branch only).
+
+# 6x6 grid: one subplot per tweezer
+PLOT_INDIVIDUAL_TWEEZERS = False
+
+# Three panels: all selected tweezers, grouped by image number
+PLOT_ALL_TWEEZERS = True
+
+# Survival probability versus the selected normal scan parameter.
+PLOT_SURV_PROB_SCAN = False
+
+# Survival versus hold time between images 1 and 2.
+PLOT_SURV_PROB = False
 
 
+# =============================================================================
+# 3. MJ0 SPECTROSCOPY SETTINGS
+# =============================================================================
+#
+# RUNMANAGER:
+#   MJ0_Spectroscopy = True
+#
+# Scan parameter:
+#   SisyphusMJ0_Freq
+#
+# Main output:
+#   Overall conditional survival: image 1 -> image 2
+#
+# Optional output:
+#   Individual survival curves for the selected tweezers
+#
+# NOTE:
+#   PLOT_SURVIVAL_PER_TWEEZER is also used by MJ1,
+#   release-and-recapture, and hold-survival analysis.
+# =============================================================================
+PLOT_SURVIVAL_PER_TWEEZER = True
+FIT_MJ0_LOSS_GAUSSIAN = False
+
+# Display fitted widths in a 6x6 heatmap.
+PLOT_SIGMA = False
+
+# Storage for Gaussian fit widths.
+sigma_array = np.full(N_TWEEZERS, np.nan)
+
+
+# =============================================================================
+# 4. MJ1 SPECTROSCOPY SETTINGS
+# =============================================================================
+#
+# RUNMANAGER:
+#   MJ1_Spectroscopy = True
+#
+# Survival definition:
+#   Image 2 -> Image 3
+#
+# Main MJ1 plot:
+#   plot_mj1_multiple_curves()
+#   X-axis: MJ1_Recap_Release_duration
+#   Separate curves: MJ1_Spectroscopy_duration
+#
+# Individual MJ1 survival plot:
+#   Controlled by PLOT_SURVIVAL_PER_TWEEZER
+#   Uses MJ1_SCAN_NAME below.
+#
+# IMPORTANT:
+#   MJ1_SCAN_NAME does not change the X-axis of
+#   plot_mj1_multiple_curves(), which currently has its
+#   own hard-coded parameter selection.
+# =============================================================================
+
+# Individual MJ1 survival spectroscopy X-axis
+MJ1_SCAN_NAME = "MJ1_Recap_Release_duration"
+MJ1_X_LABEL = "MJ1 Recap Release duration (us)"
+MJ1_X_SCALE = 1.0
+
+# Alternative frequency scan:
+# MJ1_SCAN_NAME = "SisyphusMJ1_Freq"
+# MJ1_X_LABEL = "SisyphusMJ1_Freq (MHz)"
+# MJ1_X_SCALE = 1.0
+
+# =============================================================================
+# 5. RELEASE-AND-RECAPTURE SETTINGS
+# =============================================================================
+#
+# RUNMANAGER:
+#   release_recapture = True
+#
+# Scan parameter:
+#   release_time
+#
+# Survival definition:
+#   Image 2 -> Image 3
+#
+# Main output:
+#   Overall recapture probability
+#
+# Optional:
+#   Individual recapture curves when
+#   PLOT_SURVIVAL_PER_TWEEZER = True
+#
+# No additional dedicated switches are needed here.
+# =============================================================================
+
+
+# =============================================================================
+# 6. REARRANGEMENT / FINAL 4x4 ARRAY
+# =============================================================================
+#
+# RUNMANAGER:
+#   rearrangement = True
+#
+# Initial array:
+#   6x6 = 36 positions
+#
+# Target array:
+#   4x4 = 16 positions
+#
+# The target ROI indices below refer to the original 6x6
+# indexing (zero-based).
+#
+# The 4x4 fluorescence plot is only run when rearrangement
+# is enabled for all retained shots.
+#
+# IMPORTANT:
+#   The rearrangement-validity filter runs independently
+#   of these plotting switches.
+# =============================================================================
+
+# Plot individual fluorescence of the final 16 tweezers.
 PLOT_4X4_FLUORESCENCE = True
+
+# Fit individual 4x4 fluorescence peaks with Gaussians.
 FIT_4X4_GAUSSIAN = True
 
+# Zero-based indices within the original 6x6 array.
 TARGET_ROIS_4X4 = [
     7, 8, 9, 10,
     13, 14, 15, 16,
     19, 20, 21, 22,
     25, 26, 27, 28
 ]
+
+# Select which of the final 16 tweezers to show.
+# Numbering here is 1-based within the 4x4 target.
 TWEEZERS_4X4_TO_PLOT = list(range(1, 17))
-#TWEEZERS_4X4_TO_PLOT = [1,]
 
-PLOT_SURV_PROB=False
-PLOT_SURV_PROB_SCAN= False
-PLOT_INDIVIDUAL_TWEEZERS = False
-PLOT_SURVIVAL_PER_TWEEZER = False
-PLOT_ALL_TWEEZERS = False
-SAVE_PLOTS = True
-SAVE_CSV = False
-One_D = True
-FIT_MJ0_LOSS_GAUSSIAN = False
-MJ0_FIT_X_MIN = None
-MJ0_FIT_X_MAX = None
-FIT_SIGMOID = False
-FIT_SIGMOID_MEAN = False
-FIT_X_MIN = -3.0
-FIT_X_MAX = -2.0
-sigma_array = np.full(N_TWEEZERS, np.nan)
-PLOT_SIGMA = False
-
-if One_D:
-    PLOT_AXES = (7,)      # 1D: plot FluoImgPulse_Dt6
-else:
-    PLOT_AXES = (2, 3)    # 2D: plot FluoImgPulse_Dt × LAC_duration
-
-if One_D:
-    MJ1_SCAN_NAME = "MJ1_Recap_Release_duration"
-    MJ1_X_LABEL = "MJ1 Recap Release duration (us)"
-    MJ1_X_SCALE = 1  # Use 1e6 if the stored values are in seconds
-else:
-    MJ1_SCAN_NAME = "SisyphusMJ1_Freq"
-    MJ1_X_LABEL = "SisyphusMJ1_Freq (MHz)"
-    MJ1_X_SCALE = 1.0
-    
-SCAN_NAMES = [
-    # "FluoImgPulse_Dt", # 0
-    # "LAC_duration", # 1
-    "LAC_Frq", # 2
-    "LAC_Pow", # 3 
-    "SisyphusImg_Frq", # 4
-    "SisyphusImg_Pow", # 5 
-    # "Blue_LACPower_SetPoint",
-    # "FluoImaging_duration",
-    # "ImagingFluo_SetPoint",
-    "ImagingFluo_SetPoint",
-    "QuantizAxis_Y_Coils_Current",
-    "MJ1_Recap_Release_duration", # 6
-    # "SisyphusPrecool_Pow", # 7
-    "ImagingTweez_Frq_2", # 8
-    "FluoImaging_duration", # 9
-    # "ImagingFluo_SetPoint", # 10
-    # "TweezerCooling_duration"
-
-]
-
-SCAN_UNITS = [
-    # "ms", # 0
-    # "s", # 1
-     "MHz", # 2
-     "dB", # 3
-      "MHz", # 4
-     "dB", # 5
-    #  "V",
-    #  "ms",
-    #  "V",
-    "MHz",
-     "V",
-     "us",
-    # "MHz", # 6
-    #  "dB", # 7
-     "MHz", # 8
-    "ms", # 9
-    # "V", # 10
-    # "ms"
-]
-
-# For more than two scan parameters:
-# Which two parameters should be displayed as the heatmap axes?
-# Indices refer to SCAN_NAMES.
-FIXED_VALUES = {
-    # "LAC_Frq": -1.2,
-    # "LAC_Pow": 17,
-    # "SisyphusImg_Frq": -2.9,
-}
-# Fix dimensions not included in PLOT_AXES.
 # Example:
-# FIXED_VALUES = {
-#     "LAC_Frq": -1.25,
-#     "LAC_power": 0.8,
-# }
-#
-# Leave empty to automatically select the middle measured value of every
-# non-plotted scan dimension.
-FIXED_VALUES = {}
-
-# =========================================================
-# SIGMOID FIT - SECOND IMAGE
-# =========================================================
+# TWEEZERS_4X4_TO_PLOT = [1]
 
 
 # =============================================================================
+# 7. NORMAL FLUORESCENCE SCANS
+# =============================================================================
+#
+# Used when the special MJ0, MJ1, and release-recapture
+# modes are disabled.
+#
+# SCAN_NAMES contains all parameters included in the
+# N-dimensional aggregation.
+#
+# PLOT_AXES selects which parameter(s) to display.
+#
+# 1D: PLOT_AXES = (i,)
+# 2D: PLOT_AXES = (i, j)
+#
+# The indices below are the ACTUAL Python list indices.
+# =============================================================================
 
+One_D = True
+
+SCAN_NAMES = [
+    "LAC_Frq",                     # 0
+    "LAC_Pow",                     # 1
+    "SisyphusImg_Frq",             # 2
+    "SisyphusImg_Pow",             # 3
+    "ImagingFluo_SetPoint",        # 4
+    "QuantizAxis_Y_Coils_Current",# 5
+    "MJ1_Recap_Release_duration",  # 6
+    "SisyphusImg_Frq_2",           # 7
+    "FluoImaging_duration",        # 8
+]
+
+SCAN_UNITS = [
+    "MHz",  # LAC_Frq
+    "dB",   # LAC_Pow
+    "MHz",  # SisyphusImg_Frq
+    "dB",   # SisyphusImg_Pow
+    "MHz",  # ImagingFluo_SetPoint (verify actual units)
+    "V",    # QuantizAxis_Y_Coils_Current
+    "us",   # MJ1_Recap_Release_duration
+    "MHz",  # SisyphusImg_Frq_2
+    "ms",   # FluoImaging_duration
+]
+
+# Choose which parameter(s) to plot.
+if One_D:
+    PLOT_AXES = (2,)      # SisyphusImg_Frq
+else:
+    PLOT_AXES = (2, 3)    # SisyphusImg_Frq vs SisyphusImg_Pow
+
+
+# =============================================================================
+# 8. FIXED PARAMETERS FOR N-D SCANS
+# =============================================================================
+#
+# When plotting a 1D or 2D slice of a larger scan, every
+# remaining scan dimension must be fixed.
+#
+# Leave FIXED_VALUES empty to automatically select the
+# middle available value for each non-plotted dimension.
+#
+# Alternatively, specify values explicitly.
+# =============================================================================
+
+FIXED_VALUES = {}
+
+# Example:
+# FIXED_VALUES = {
+#     "LAC_Frq": -1.2,
+#     "LAC_Pow": 17,
+# }
+
+
+# =============================================================================
+# 9. OPTIONAL SIGMOID FITS
+# =============================================================================
+#
+# Used for sigmoid fitting of fluorescence data in the
+# normal all-tweezer plotting branch.
+#
+# FIT_SIGMOID:
+#   Fit individual tweezers in image 2.
+#
+# FIT_SIGMOID_MEAN:
+#   Reserved switch for mean-fluorescence fitting.
+# =============================================================================
+
+FIT_SIGMOID = False
+FIT_SIGMOID_MEAN = False
+
+FIT_X_MIN = -3.0
+FIT_X_MAX = -2.0
+
+
+# =============================================================================
+# END CONFIGURATION
+# =============================================================================
 
 def scalar_per_shot(values, name: str) -> np.ndarray:
     """
@@ -242,7 +421,7 @@ def plot_mj0_survival(
     # If the CURRENT shot does not have MJ0 enabled,
     # do not show an old/stale spectroscopy plot.
     if not mj0_enabled[-1]:
-        plt.close(figure_name)
+        plt.close(101)
         return None
 
 
@@ -319,7 +498,7 @@ def plot_mj0_survival(
     # ---------------------------------------------------------
 
     fig = plt.figure(
-        figure_name,
+        101,
         figsize=(9, 6),
     )
 
@@ -370,6 +549,256 @@ def plot_mj0_survival(
     # )
 
     return fig
+
+
+def plot_mj0_4x4_survival(df, analyser, dataset_label):
+    """
+    MJ0 spectroscopy after rearrangement.
+
+    Conditional survival: Image 2 -> Image 3.
+    Uses only the 16 central 4x4 target tweezers.
+    """
+
+    mode = "MJ0_after_rearrangement"
+    scan = "SisyphusMJ0_Freq"
+
+    if mode not in df.columns or scan not in df.columns:
+        print(f"Missing {mode} or {scan}.")
+        return None, None
+
+    mode_values = scalar_per_shot(df[mode], mode)
+    enabled = np.isfinite(mode_values) & (mode_values != 0)
+
+    if not enabled[-1]:
+        plt.close(103)
+        plt.close(104)
+        return None, None
+
+    frequencies = np.round(
+        scalar_per_shot(df[scan], scan), 6
+    )
+
+    valid_shots = enabled & np.isfinite(frequencies)
+
+    n_initial = np.zeros(len(df), dtype=int)
+    n_survived = np.zeros(len(df), dtype=int)
+
+    occupancy = []
+
+    # ---------------------------------------------------------
+    # Read image 2 and image 3 occupancy for the central 4x4
+    # ---------------------------------------------------------
+
+    for roi_zero_based in TARGET_ROIS_4X4:
+
+        roi = roi_zero_based + 1
+
+        col2 = f"tw{roi}_occupied_2nd"
+        col3 = f"tw{roi}_occupied_3rd"
+
+        if col2 not in analyser.columns or col3 not in analyser.columns:
+            print(f"Missing occupancy results: {col2} or {col3}")
+            return None, None
+
+        occ2 = scalar_per_shot(analyser[col2], col2)
+        occ3 = scalar_per_shot(analyser[col3], col3)
+
+        valid = (
+            valid_shots
+            & np.isfinite(occ2)
+            & np.isfinite(occ3)
+        )
+
+        loaded = valid & (occ2 == 1)
+        survived = loaded & (occ3 == 1)
+
+        n_initial += loaded.astype(int)
+        n_survived += survived.astype(int)
+
+        occupancy.append((loaded, survived))
+
+    valid = valid_shots & (n_initial > 0)
+
+    if not np.any(valid):
+        print("No valid 4x4 MJ0 survival measurements.")
+        return None, None
+
+    # ---------------------------------------------------------
+    # Group repetitions at each MJ0 frequency
+    # ---------------------------------------------------------
+
+    grouped = (
+        pd.DataFrame({
+            "frequency": frequencies[valid],
+            "n_initial": n_initial[valid],
+            "n_survived": n_survived[valid],
+        })
+        .groupby("frequency", sort=True)
+        .sum()
+        .reset_index()
+    )
+
+    grouped["survival"] = (
+        grouped["n_survived"] / grouped["n_initial"]
+    )
+
+    grouped["sem"] = np.sqrt(
+        grouped["survival"]
+        * (1 - grouped["survival"])
+        / grouped["n_initial"]
+    )
+
+    # ---------------------------------------------------------
+    # Overall conditional survival plot
+    # ---------------------------------------------------------
+
+    fig = plt.figure(103, figsize=(9, 6))
+    fig.clear()
+
+    ax = fig.add_subplot(111)
+
+    ax.errorbar(
+        grouped["frequency"],
+        grouped["survival"],
+        yerr=grouped["sem"],
+        fmt="o-",
+        capsize=4,
+    )
+
+    ax.set_xlabel("SisyphusMJ0_Freq (MHz)")
+    ax.set_ylabel(
+        "P(image 3 occupied | image 2 occupied)"
+    )
+    ax.set_ylim(-0.05, 1.05)
+    ax.set_title(
+        f"MJ0 after rearrangement - 4x4 - {dataset_label}"
+    )
+    ax.grid(alpha=0.25)
+
+    fig.tight_layout()
+
+    # ---------------------------------------------------------
+    # Optional individual tweezer survival curves
+    # ---------------------------------------------------------
+
+    individual_fig = None
+
+    if PLOT_SURVIVAL_PER_TWEEZER:
+
+        individual_fig = plt.figure(104, figsize=(12, 7))
+        individual_fig.clear()
+
+        ax = individual_fig.add_subplot(111)
+
+        colors = plt.cm.turbo(np.linspace(0, 1, 16))
+        valley_array = np.full(16, np.nan)
+
+        plotted = 0
+
+        for tw in TWEEZERS_4X4_TO_PLOT:
+
+            if not 1 <= tw <= 16:
+                raise ValueError(
+                    f"4x4 tweezer index must be 1-16: {tw}"
+                )
+
+            loaded, survived = occupancy[tw - 1]
+
+            xs = np.unique(frequencies[valid_shots])
+
+            initial_counts = np.array([
+                np.count_nonzero(
+                    loaded & (frequencies == x)
+                )
+                for x in xs
+            ])
+
+            survived_counts = np.array([
+                np.count_nonzero(
+                    survived & (frequencies == x)
+                )
+                for x in xs
+            ])
+
+            keep = initial_counts > 0
+
+            xs = xs[keep]
+            initial_counts = initial_counts[keep]
+            survived_counts = survived_counts[keep]
+
+            if len(xs) == 0:
+                continue
+
+            p = survived_counts / initial_counts
+
+            sem = np.sqrt(
+                p * (1 - p) / initial_counts
+            )
+
+            color = colors[tw - 1]
+
+            ax.errorbar(
+                xs,
+                p,
+                yerr=sem,
+                fmt="o-",
+                capsize=2,
+                markersize=4,
+                color=color,
+                label=f"TW {tw}",
+            )
+
+            plotted += 1
+
+            # Reuse the existing MJ0 Gaussian-loss fitter
+            if FIT_MJ0_LOSS_GAUSSIAN:
+
+                result = fit_mj0_loss_gaussian(
+                    ax=ax,
+                    frequencies=xs,
+                    n_initial=initial_counts,
+                    n_survived=survived_counts,
+                    tweezer=tw,
+                    color=color,
+                )
+
+                if result is not None:
+                    valley_array[tw - 1] = result[0][2]
+
+        if plotted:
+
+            ax.set_xlabel("SisyphusMJ0_Freq (MHz)")
+            ax.set_ylabel(
+                "P(image 3 occupied | image 2 occupied)"
+            )
+            ax.set_ylim(-0.05, 1.05)
+            ax.set_title(
+                f"4x4 MJ0 survival per tweezer - {dataset_label}"
+            )
+            ax.grid(alpha=0.25)
+
+            ax.legend(
+                loc="upper center",
+                bbox_to_anchor=(0.5, -0.12),
+                ncol=8,
+                fontsize=8,
+                frameon=False,
+            )
+
+            individual_fig.tight_layout()
+            individual_fig.subplots_adjust(bottom=0.20)
+
+            if FIT_MJ0_LOSS_GAUSSIAN:
+                print(
+                    "MJ0_4x4_valley_array =",
+                    repr(valley_array.tolist())
+                )
+
+        else:
+            plt.close(individual_fig)
+            individual_fig = None
+
+    return fig, individual_fig
 
 
 def plot_4x4_fluorescence(results, dataset_label):
@@ -555,7 +984,7 @@ def plot_4x4_fluorescence(results, dataset_label):
     print("\n===== 4x4 COOLING PEAK FREQUENCIES =====")
 
     print("peak_array = " + numpy_array_string(peak_array))
-    print("peak_errors = " + numpy_array_string(peak_errors))
+    #print("peak_errors = " + numpy_array_string(peak_errors))
 
     print("\n4x4 peak frequency grid (MHz):")
     print(
@@ -674,9 +1103,7 @@ def fit_mj0_loss_gaussian(
         "--",
         color=color,
         linewidth=2,
-        label=f"TW {tweezer} Gaussian loss",
     )
-
     ax.plot(
         x0, p_min,
         marker="v",
@@ -733,7 +1160,7 @@ def plot_mj0_survival_per_tweezer(
 
     # Do not show a stale MJ0 plot if current shot has MJ0 off
     if not mj0_enabled[-1]:
-        plt.close(figure_name)
+        plt.close(102)
         return None
 
     frequencies = scalar_per_shot(
@@ -742,7 +1169,7 @@ def plot_mj0_survival_per_tweezer(
     )
 
     fig = plt.figure(
-        figure_name,
+        102,
         figsize=(10, 6),
     )
     fig.clear()
@@ -879,8 +1306,6 @@ def plot_mj0_survival_per_tweezer(
                 n_survived=survived_counts,
                 tweezer=tweezer,
                 color=color,
-                x_min=None,
-                x_max=None,
             )
 
             if fit_result is not None:
@@ -926,9 +1351,17 @@ def plot_mj0_survival_per_tweezer(
 
     ax.legend(
         title="Tweezer",
-        ncol=2,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.12),
+        ncol=9,
+        fontsize=8,
+        title_fontsize=9,
+        markerscale=0.8,
+        handlelength=1.5,
+        columnspacing=0.8,
+        handletextpad=0.4,
+        frameon=False,
     )
-
     fig.tight_layout()
 
     return fig
@@ -1264,17 +1697,27 @@ def load_roi_integrals(analyser: pd.DataFrame, suffix: str = "") -> np.ndarray:
 
 
 def make_dataset_label(paths: pd.Series) -> str:
-    """Create a useful label such as dataset 0042-0054."""
-    runs = paths.str.extract(r"_(\d{4})_")[0].dropna()
+    """List exact dataset numbers, grouped by experimental date."""
+    filenames = paths.astype(str).map(lambda p: Path(p).name)
 
-    if runs.empty:
+    labels = pd.DataFrame({
+        "date": filenames.str[:10],
+        "dataset": filenames.str.extract(r"_(\d{4})_")[0],
+    }).dropna()
+
+    if labels.empty:
         return "loaded dataset"
 
-    runs = runs.astype(int)
-    if runs.min() == runs.max():
-        return f"dataset {runs.min():04d}"
+    labels["dataset"] = labels["dataset"].astype(int)
 
-    return f"dataset {runs.min():04d}-{runs.max():04d}"
+    parts = []
+    for date, group in labels.groupby("date", sort=True):
+        numbers = sorted(group["dataset"].unique())
+        prefix = "dataset" if len(numbers) == 1 else "datasets"
+        number_text = ", ".join(f"{number:04d}" for number in numbers)
+        parts.append(f"{date} - {prefix} {number_text}")
+
+    return "; ".join(parts)
 
 
 def output_directory(paths: pd.Series) -> Path:
@@ -2834,7 +3277,7 @@ def main():
                 ) == 1
             )
 
-            keep = (~rearr_enabled) | valid
+            keep = rearr_enabled & valid
 
             n_before = len(df)
             df = df.loc[keep].copy()
@@ -2854,6 +3297,20 @@ def main():
     analyser = df["FluoAnalyser_tweez"]
     dataset_label = make_dataset_label(paths)
     output_dir = output_directory(paths)
+
+
+
+    if (
+        "MJ0_Spectroscopy" in df.columns
+        and bool(scalar_per_shot(
+            df["MJ0_Spectroscopy"], "MJ0_Spectroscopy"
+        )[-1])
+    ):
+        print("\n===== MJ0 RESULTS =====")
+        print([
+            str(column) for column in analyser.col
+            if "mj0" in str(column).lower()
+        ])
 
     if PLOT_SURV_PROB:
 
@@ -2911,6 +3368,20 @@ def main():
         and bool(df["MJ0_Spectroscopy"].iloc[-1])
     )
 
+    mj0_4x4_enabled = (
+        "MJ0_after_rearrangement" in df.columns
+        and bool(
+            scalar_per_shot(
+                df["MJ0_after_rearrangement"],
+                "MJ0_after_rearrangement",
+            )[-1]
+        )
+    )
+
+    if not mj0_4x4_enabled:
+        plt.close(103)
+        plt.close(104)
+
     mj1_enabled = (
         "MJ1_Spectroscopy" in df.columns
         and bool(df["MJ1_Spectroscopy"].iloc[-1])
@@ -2925,14 +3396,34 @@ def main():
     # MJ0: Image 1 -> Image 2
     # ---------------------------------------------------------
 
-    if mj0_enabled:
+    # ---------------------------------------------------------
+    # MJ0 AFTER REARRANGEMENT: Image 2 -> Image 3
+    # ---------------------------------------------------------
+
+    if mj0_4x4_enabled:
+
+        survival_figure, individual_figure = (
+            plot_mj0_4x4_survival(
+                df=df,
+                analyser=analyser,
+                dataset_label=dataset_label,
+            )
+        )
+
+        plot_suffix = "MJ0_4x4_conditional_survival"
+        individual_suffix = "MJ0_4x4_per_tweezer"
+
+    # ---------------------------------------------------------
+    # ORIGINAL MJ0: Image 1 -> Image 2
+    # ---------------------------------------------------------
+
+    elif mj0_enabled:
 
         survival_figure = plot_mj0_survival(
             df=df,
             analyser=analyser,
             dataset_label=dataset_label,
         )
-
         plot_suffix = "MJ0_loss_spectroscopy"
         if PLOT_SURVIVAL_PER_TWEEZER:
 
@@ -3072,39 +3563,55 @@ def main():
         for name in SCAN_NAMES
     ]
 
+    # ============================================================
+    # LOAD AVAILABLE CAMERA IMAGES
+    # ============================================================
+
     first_shot = load_roi_integrals(analyser, suffix="")
     second_shot = load_roi_integrals(analyser, suffix="_2nd")
-    if "rearrangement" in df.columns and df["rearrangement"].astype(bool).all():
+
+    # Automatically detect whether image 3 is available
+    third_columns = [
+        f"tw{i}_integral_3rd"
+        for i in range(1, N_TWEEZERS + 1)
+    ]
+
+    third_available = all(
+        col in analyser.columns for col in third_columns
+    )
+
+    if third_available:
+        third_shot = load_roi_integrals(analyser, suffix="_3rd")
+        third_available = np.isfinite(third_shot).any()
+    else:
+        third_shot = None
+
+
+    # ============================================================
+    # REARRANGEMENT: KEEP ONLY FINAL 4x4 TARGET ROIS
+    # ============================================================
+
+    rearrangement_active = (
+        "rearrangement" in df.columns
+        and df["rearrangement"].astype(bool).all()
+    )
+
+    if rearrangement_active:
+
+        mask = np.zeros(N_TWEEZERS, dtype=bool)
+        mask[TARGET_ROIS_4X4] = True
+
         second_shot = second_shot.copy()
+        second_shot[~mask, :] = np.nan
 
-    # Keep only the 16 final 4x4 ROI positions
-    target_indices = [
-        7, 8, 9, 10,
-        13, 14, 15, 16,
-        19, 20, 21, 22,
-        25, 26, 27, 28
-    ]
+        if third_available:
+            third_shot = third_shot.copy()
+            third_shot[~mask, :] = np.nan
 
-    mask = np.zeros(N_TWEEZERS, dtype=bool)
-    mask[target_indices] = True
+    # ============================================================
+    # AGGREGATE AVAILABLE IMAGES
+    # ============================================================
 
-    second_shot[~mask, :] = np.nan
-    third_shot = load_roi_integrals(analyser, suffix="_3rd")
-    if "rearrangement" in df.columns and df["rearrangement"].astype(bool).all():
-        third_shot = third_shot.copy()
-
-    # Keep only the 16 final 4x4 ROI positions
-    target_indices = [
-        7, 8, 9, 10,
-        13, 14, 15, 16,
-        19, 20, 21, 22,
-        25, 26, 27, 28
-    ]
-
-    mask = np.zeros(N_TWEEZERS, dtype=bool)
-    mask[target_indices] = True
-
-    third_shot[~mask, :] = np.nan
     first_results = aggregate_nd_scan(
         scan_values=scan_values,
         roi_integrals=first_shot,
@@ -3117,18 +3624,22 @@ def main():
         shot_name="second",
     )
 
-    third_results = aggregate_nd_scan(
-        scan_values=scan_values,
-        roi_integrals=third_shot,
-        shot_name="third",
-    )
-    
+    all_results = [first_results, second_results]
+
+    if third_available:
+
+        third_results = aggregate_nd_scan(
+            scan_values=scan_values,
+            roi_integrals=third_shot,
+            shot_name="third",
+        )
+
+        all_results.append(third_results)
 
     results = pd.concat(
-        [first_results, second_results, third_results,],
+        all_results,
         ignore_index=True,
     )
-
 
     # Print every scanned value available for every parameter:
     parameter_values = {
@@ -3136,9 +3647,6 @@ def main():
         for parameter_name in SCAN_NAMES
     }
 
-    print("\nAVAILABLE SCAN VALUES:")
-    for parameter_name, values in parameter_values.items():
-        print(f"{parameter_name}: {values}")
 
 
 

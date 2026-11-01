@@ -3060,7 +3060,14 @@ class FPGA_Tab(DeviceTab):
 
         self.create_analog_outputs(ao_prop)
         self.create_digital_outputs(do_prop)
-
+        # Force BigCoils outputs to zero at BLACS startup.
+        for hardware_name, output in self._AO.items():
+            if self.all_childs[hardware_name].name in ("BigCoilsI", "BigCoilsV"):
+                output.set_value(0.0, program=False)
+                save_print(
+                    "BLACS startup: %s forced to 0.0 V"
+                    % self.all_childs[hardware_name].name
+                )
         #returns integer ID = unique identifier of channel (type|rack|address|channel)
         def sort(channel):
             return all_IDs[channel]

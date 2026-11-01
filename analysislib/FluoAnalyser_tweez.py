@@ -21,10 +21,10 @@ from lyse import Run, data, path
 NROWS = 6
 NCOLS = 6
 
-X0 = 109
-Y0 = 95
-DX = 18
-DY = 18
+X0 = 130
+Y0 = 117
+DX = 9
+DY = 9
 
 # Preserves the original slice: centre-Tray+1 : centre+Tray.
 # Tray=3 therefore gives a 5 x 5 integration region.
@@ -40,13 +40,13 @@ PLOT_RAW_IMAGE = False
 PLOT_BACKGROUND_MASK = False
 SAVE_PLOT = False
 SAVE_SCRIPT = True
-ATOM_THRESHOLD_FIRST = 300.0
-ATOM_THRESHOLD_SECOND = 200.0
-ATOM_THRESHOLD_THIRD = 200.0
+ATOM_THRESHOLD_FIRST = 400.0
+ATOM_THRESHOLD_SECOND = 250.0
+ATOM_THRESHOLD_THIRD = 250.0
 
 # One common intensity scale for every panel.
 VMIN = 20
-VMAX = 50
+VMAX = 90
 
 MOSAIC_GAP = 2
 
@@ -595,7 +595,7 @@ def plot_results(images, roi_sets, labels, centers):
 
             ax.set_xlabel(r"y-axis ($\mu$m)")
             ax.set_ylabel(r"z-axis($\mu$m)")
-            ax.set_title(f"Image - {label}")
+            ax.set_title(f"{label}")
             row += 1
 
         if PLOT_MOSAICS:
@@ -749,14 +749,19 @@ with Run(path).open("r+") as shot:
             f"Rearrangement valid: {rearrangement_valid} "
             f"({n_atoms_first}/16 atoms)"
         )
-
+        # Save individual first-image occupancy
+    for index, occupied in enumerate(first_occupancy, start=1):
+        shot.save_result(
+            f"tw{index}_occupied",
+            int(occupied)
+        )
 
     for index, integral in enumerate(first_integrals, start=1):
         shot.save_result(f"tw{index}_integral", integral)
 
     images.append(first_corrected)
     roi_sets.append(first_rois)
-    labels.append("first shot")
+    labels.append("First image")
 
     if second_shot:
         second_image = load_image(shot, "second-shot", n_loop)
@@ -808,6 +813,24 @@ with Run(path).open("r+") as shot:
             second_integrals > ATOM_THRESHOLD_SECOND
         ).astype(np.uint8)
 
+        # Total occupied sites across all 36 analysis ROIs.
+        shot.save_result(
+            "n_atoms_image2_total",
+            int(np.sum(second_occupancy)),
+        )
+
+        # Occupied sites in the target 4x4.
+        target_indices = [
+            7, 8, 9, 10,
+            13, 14, 15, 16,
+            19, 20, 21, 22,
+            25, 26, 27, 28,
+        ]
+
+        shot.save_result(
+            "n_atoms_image2_4x4",
+            int(np.sum(second_occupancy[target_indices])),
+        )
 
         for index, occupied in enumerate(second_occupancy, start=1):
             shot.save_result(
@@ -875,7 +898,7 @@ with Run(path).open("r+") as shot:
 
         images.append(second_corrected)
         roi_sets.append(second_rois)
-        labels.append("second shot")
+        labels.append("Second image")
 
 
     if third_shot:
@@ -978,7 +1001,7 @@ with Run(path).open("r+") as shot:
 
         images.append(third_corrected)
         roi_sets.append(third_rois)
-        labels.append("third shot")
+        labels.append("Third image")
 
 analysis_finished = time.perf_counter()
 
