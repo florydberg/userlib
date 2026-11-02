@@ -56,6 +56,7 @@ def import_GLOBALS(settings_path): #init of globals and times
 
 shot_settings_path='C:\\Experiments\\Sr\\SrParameters.h5'
 GLOBALS=import_GLOBALS(shot_settings_path) # import GLOBALS from the shot file
+# Clear names for the existing FPGA TTL outputs.
 
 if True: # === AWG Tweezer Embedding ===
 
@@ -1671,8 +1672,8 @@ if True: # === MOTs ===
         treD_MOT.DDS.setfreq(tt, G_treD_MOT_Frq*1e3)
         treD_MOT.DDS.setamp(tt, G_treD_MOT_Pow*1e2)
 
-        ImagingTweezBeam.DDS.setfreq(tt, G_ImagingTweez_Frq*1e3)
-        ImagingTweezBeam.DDS.setamp(tt, G_ImagingTweez_Pow*1e2)
+        # ImagingTweezBeam.DDS.setfreq(tt, G_ImagingTweez_Frq*1e3) #we arent using this. I used the channel for parametric heating -SS
+        # ImagingTweezBeam.DDS.setamp(tt, G_ImagingTweez_Pow*1e2) #we arent using this. I used the channel for parametric heating -SS
 
         if False:
             Sisyphus.DDS.setfreq(tt, G_Sisyphus_Frq*1e3)

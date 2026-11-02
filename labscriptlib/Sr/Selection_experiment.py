@@ -80,8 +80,8 @@ aom_dark_before_shutter = 2*usec
 
 start()
 # Keep QRF selected throughout shot startup.
-ImagingTweezBeam_gate.go_high(t)
-Free_gate.go_low(t)
+RF_switch_QRF_gate.go_high(t)
+RF_switch_AWG_gate.go_low(t)
 
 t += dt
 PID_Tweez_HOLD_TTL(t, False)  # Normal feedback before loading/imaging.
@@ -99,36 +99,6 @@ MOT_Blue3D_Shutter_TTL(t, True)
 
 t+=dt +0*ms #set to 10 ms to check
 
-standing_envelope(
-    t,
-    para_frequency=450e3,     # Later: GLOBALS['Parametric_Frq']
-    para_amplitude=.1,      # 10% RF voltage modulation
-    base_frequency=80e6,     # 80 MHz carrier
-    duration=1e-3,           # Same short buffer as your working test
-    carrier_amplitude=.107,
-)
-# Start AWG replay with a short trigger pulse.
-awg_trigger.go_low(t)
-t += dt
-awg_trigger.go_high(t)
-awg_trigger.go_low(t + 2*usec)
-
-# Startup allowance; confirm on the oscilloscope.
-t += 2*usec + 10*usec
-
-# Switch from QRF to AWG.
-ImagingTweezBeam_gate.go_low(t)
-t += dt
-Free_gate.go_high(t)
-
-# Apply modulation for 50 ms.
-t += 500*ms
-
-# End modulation and restore QRF.
-Free_gate.go_low(t)
-t += dt
-ImagingTweezBeam_gate.go_high(t)
-t += dt
 # WAIT() sets data bit 30: select that bit as the stop trigger.
 # For this test, start immediately when BLACS starts the shot.
 # Reserve in_0 for restarting after WAIT.
@@ -341,8 +311,8 @@ for i in range(0,GLOBALS['n_loop']):
             Twizzi_Switch_TTL(t, False)
             t+=dt
             # t-=500*ms
-            awg_trigger.go_high(t) # Trigger the AWG to start the sequence
-            awg_trigger.go_low(t + 2*usec) # Trigger the AWG to start the sequence
+            # awg_trigger.go_high(t) # Trigger the AWG to start the sequence
+            # awg_trigger.go_low(t + 2*usec) # Trigger the AWG to start the sequence
             Tweezers_AOM_TTL(t+dt, True)
 
             t+=GLOBALS['TweezerLoading_duration']
@@ -907,12 +877,12 @@ for i in range(0,GLOBALS['n_loop']):
             # --------------------------------------------
             # Settings — all defined where they are used
             # --------------------------------------------
-            frequency = GLOBALS["Parametric_Frq"]
-            depth = 0.1
-            carrier = 0.107
+            frequency = GLOBALS["Parametric_Mod_Freq"]  # Already in Hz
+            depth = GLOBALS["Parametric_Mod_Amp"]
+            carrier = GLOBALS["Parametric_Carrier_Amp"]
 
             heating_duration = 100*ms
-            relock_time = 5*ms
+            relock_time = 1*ms
 
             if not (
                 sel_tweezer
@@ -934,7 +904,7 @@ for i in range(0,GLOBALS['n_loop']):
                 )
 
             # Start after image 1 and its preparation finish.
-            cursor = max(t, first_image_sequence_end) + 10*dt
+            cursor = first_image_sequence_end+ 10*dt
 
             # No Sisyphus cooling during heating.
             TABLE_MODE_OFF("Sisyphus", cursor)
@@ -965,9 +935,8 @@ for i in range(0,GLOBALS['n_loop']):
             PID_Tweez_HOLD_TTL(cursor, True)
             cursor += 100*usec
 
-            ImagingTweezBeam_gate.go_low(cursor)
-            cursor += dt
-            Free_gate.go_high(cursor)
+            RF_switch_QRF_gate.go_low(cursor)
+            RF_switch_AWG_gate.go_high(cursor)
 
             # Exactly 100 ms on the AWG path.
             heating_end = cursor + heating_duration
@@ -975,10 +944,10 @@ for i in range(0,GLOBALS['n_loop']):
             # --------------------------------------------
             # Restore QRF, then resume feedback
             # --------------------------------------------
-            Free_gate.go_low(heating_end)
+            RF_switch_AWG_gate.go_low(heating_end)
 
-            qrf_return = heating_end + dt
-            ImagingTweezBeam_gate.go_high(qrf_return)
+            qrf_return = heating_end 
+            RF_switch_QRF_gate.go_high(qrf_return)
 
             feedback_resume = qrf_return + 100*usec
             PID_Tweez_HOLD_TTL(feedback_resume, False)
@@ -1685,9 +1654,9 @@ for i in range(0,GLOBALS['n_loop']):
         # Tweezers_AOM_TTL(t,False)
         t+=+dt
         Twizzi_Switch_TTL(t+dt, True)
-    awg_trigger.go_high(t) # Trigger the AWG to start the sequence
-    awg_trigger.go_low(t + 2*usec) # Trigger the AWG to start the sequence
-    t+=3*ms
+    # awg_trigger.go_high(t) # Trigger the AWG to start the sequence
+    # awg_trigger.go_low(t + 2*usec) # Trigger the AWG to start the sequence
+    # t+=3*ms
     #################  IMAGING SECTION ENDS HERE
     if not GLOBALS['repumpers_always_on']:
         t+=dt
@@ -1709,9 +1678,9 @@ t += dt
 
 Setpoint_imaging.constant(t, GLOBALS["ImagingFluo_SetPoint"])
 t += dt
-Free_gate.go_low(t)
+RF_switch_AWG_gate.go_low(t)
 t+=dt
-ImagingTweezBeam_gate.go_high(t)
+RF_switch_QRF_gate.go_high(t)
 
 t+=dt
 # Release HOLD so feedback can continue between shots.

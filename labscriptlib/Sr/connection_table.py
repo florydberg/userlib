@@ -53,7 +53,11 @@ if f:
         DigitalOut(name='dueD_MOT_gate', parent_device=DO0, connection=str(1))
         DigitalOut(name='treD_MOT_gate', parent_device=DO0, connection=str(2))
         DigitalOut(name='ImagingBeam_gate', parent_device=DO0, connection=str(3))
-        DigitalOut(name='ImagingTweezBeam_gate', parent_device=DO0, connection=str(4)) 
+        DigitalOut(name='ImagingTweezBeam_gate', parent_device=DO0, connection=str(4))  #we arent using this. I used the channel for parametric heating -SS
+
+    DigitalOut(name='RF_switch_QRF_gate', parent_device=DO0, connection=str(3)) 
+    DigitalOut(name='RF_switch_AWG_gate', parent_device=DO0, connection=str(10))
+
     DigitalOut(name='coilsMosfet', parent_device=DO0, connection=str(5))   
     DigitalOut(name='Matisse_switch', parent_device=DO0, connection=str(6))
     if not co:
@@ -62,7 +66,7 @@ if f:
         DigitalOut(name='Basler_Camera_abs_trigger', parent_device=DO0, connection=str(8))  
     if not mr:
         DigitalOut(name='QRFRed_trigger', parent_device=DO0, connection=str(9))
-        DigitalOut(name='Free_Channel_gate', parent_device=DO0, connection=str(10))
+        DigitalOut(name='Free_Channel_gate', parent_device=DO0, connection=str(10)) #we arent using this. I used the channel for parametric heating -SS
         DigitalOut(name='RedMOT_gate', parent_device=DO0, connection=str(11))
         DigitalOut(name='Tweezers_gate', parent_device=DO0, connection=str(12))
         DigitalOut(name='Sisyphus_gate', parent_device=DO0, connection=str(13))
@@ -161,9 +165,9 @@ if mb:
     ImagingBeam=QRF_DDS(name='ImagingBeam', parent_device=QRF_Blue, connection='channel 2', 
             table_mode=False, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 4})
     ImagingBeam_trigger=ImagingBeam_gate
-    ImagingTweezBeam=QRF_DDS(name='ImagingTweezBeam', parent_device=QRF_Blue, connection='channel 3', 
-            table_mode=False, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 3})
-    ImagingTweezBeam_trigger=ImagingTweezBeam_gate
+    # ImagingTweezBeam=QRF_DDS(name='ImagingTweezBeam', parent_device=QRF_Blue, connection='channel 3', #we arent using this. I used the channel for parametric heating -SS
+    #         table_mode=False, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 3})
+    # ImagingTweezBeam_trigger=ImagingTweezBeam_gate
 
 if mr:
     from user_devices.MOGlabsQRF.MOGLabs_QRF import MOGLabs_QRF, QRF_DDS
@@ -179,10 +183,10 @@ if mr:
     Tweezers_trigger=Tweezers_gate
     RedMOT=QRF_DDS(name='RedMOT', parent_device=QRF_Red, connection='channel 1', 
             table_mode=True, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 11})
-    RedMOT_trigger=RedMOT_gate
-    Free=QRF_DDS(name='Free', parent_device=QRF_Red, connection='channel 0', 
-            table_mode=False, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 10})
-    Free_trigger=Free_gate
+    RedMOT_trigger=RedMOT_gate 
+    # Free=QRF_DDS(name='Free', parent_device=QRF_Red, connection='channel 0', #we arent using this. I used the channel for parametric heating -SS
+    #         table_mode=False, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 10})
+    # Free_trigger=Free_gate
     Sisyphus=QRF_DDS(name='Sisyphus', parent_device=QRF_Red, connection='channel 3', 
             table_mode=True, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 13})
     Sisyphus_trigger=Sisyphus_gate
