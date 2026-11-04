@@ -1613,8 +1613,8 @@ for i in range(0,GLOBALS['n_loop']):
             t-=t_ahead_fluoimag+orca_trigger_delay+Orca_Labscript_delay+GLOBALS['FluoImaging_duration'] + Orca_Camera_fluo_readout
         ImagingBeam.DDS.setfreq(t,GLOBALS['ImagingAbs_Frq']/1e6*1e3)
         ImagingBeam.DDS.setamp(t, GLOBALS['ImagingAbs_Pow']*1e2)
-        ImagingTweezBeam.DDS.setfreq(t,GLOBALS['ImagingTweez_Frq']/1e6*1e3)
-        ImagingTweezBeam.DDS.setamp(t, GLOBALS['ImagingTweez_Pow']*1e2)
+        # ImagingTweezBeam.DDS.setfreq(t,GLOBALS['ImagingTweez_Frq']/1e6*1e3)
+        # ImagingTweezBeam.DDS.setamp(t, GLOBALS['ImagingTweez_Pow']*1e2)
         # BlueImagingTweez_AOM_TTL(t, True)
         # BlueImagingTweez_AOM_TTL(t+GLOBALS['AbsImgPulse_duration']+dt, False)
 
