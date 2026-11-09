@@ -123,13 +123,15 @@ class AWGOutput(Output):
         # print(f"instruction: {instruction}")
         
         if self.trigger_device is not None:
-            # print(f'triggering {self.trigger_device.name} at {time}')
-            self.trigger_device.trigger(time,duration=50e-6)
-            # self.trigger_device.go_high(time)
-            # self.trigger_device.go_low(time+50e-6)
-            # awg_trigger.go_high(time)           #TODO:FIX IT AS dynamical call
-            # awg_trigger.go_low(time+50e-6)
+            # FPGA time units: 50 ticks = 50 microseconds here.
+            trigger_duration = (
+                50 * self.trigger_device.parent_device.time_step
+            )
 
+            self.trigger_device.trigger(
+                time,
+                duration=trigger_duration,
+            )
         return super().add_instruction(time, instruction, units)
 
     def calculate_num_samples(self, sample_duration):
@@ -345,7 +347,15 @@ class SpectrumAWG(Device):
 
 
                     group[output.connection].attrs[str(i)] = output.instructions[t][0]
-                    group[output.connection]["sample"].attrs[str(i)] = sample_list
+                    sample_group = group[output.connection]["sample"]
+
+                    if str(i) in sample_group:
+                        del sample_group[str(i)]
+
+                    sample_group.create_dataset(
+                        str(i),
+                        data=np.asarray(sample_list, dtype=np.int16),
+                    )
                     group[output.connection]["labels"].attrs[str(i)] = output.instructions[t][-1]
 
                 elif output.instructions[t][-1].startswith("standing_"):
@@ -354,7 +364,15 @@ class SpectrumAWG(Device):
 
 
                     group[output.connection].attrs[str(i)] = output.instructions[t][0]
-                    group[output.connection]["sample"].attrs[str(i)] = sample_list
+                    sample_group = group[output.connection]["sample"]
+
+                    if str(i) in sample_group:
+                        del sample_group[str(i)]
+
+                    sample_group.create_dataset(
+                        str(i),
+                        data=np.asarray(sample_list, dtype=np.int16),
+                    )
                     group[output.connection]["labels"].attrs[str(i)] = output.instructions[t][-1]
 
                 else:

@@ -1487,7 +1487,12 @@ class MOGLabs_QRF_Worker(Worker):
                     table_data = group['TABLE_DATA%i'%channel][:]
 
                 if table_data is not None: #Added by Andre
-                    self.dev.cmd(f'MODE,{channel+1},TSB')            
+                    current_mode = self.dev.ask(
+                        f"MODE,{channel+1}"
+                    ).strip().upper()
+
+                    if current_mode != "TSB":
+                        self.dev.cmd(f"MODE,{channel+1},TSB")         
                     self.dev.cmd(f'TABLE,CLEAR,{channel+1}')            
                     self.dev.cmd(F'TABLE,EDGE,{channel+1},RISING') # set trigger edge rising
                     print(f"Ch {channel} in table mode:")
@@ -1505,9 +1510,9 @@ class MOGLabs_QRF_Worker(Worker):
                             et = time.time()
                             tt = et - st
                             self.logger.debug('Time spent on line %s: %s' % (i, tt))
-                        command = 'TABLE,APPEND,%d,10,0x0,0,0x1, TRIG' % (channel+1)
-                        print(f"A line in the table of Ch {channel} has changed sending command", command)
-                        self.dev.cmd(command)
+                        # command = 'TABLE,APPEND,%d,10,0x0,0,0x1, TRIG' % (channel+1)
+                        # print(f"A line in the table of Ch {channel} has changed sending command", command)
+                        # self.dev.cmd(command)
                         # -------------------------------------------------
                     # RedMOT output diagnostic
                     # -------------------------------------------------

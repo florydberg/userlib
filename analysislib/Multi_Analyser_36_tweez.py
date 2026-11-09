@@ -69,10 +69,10 @@ One_D = True
 # Which tweezers to include in individual survival plots.
 # Numbering is 1-based: TW 1 to TW 36.
 TWEEZERS_TO_PLOT = list(range(1, N_TWEEZERS + 1))
-#TWEEZERS_TO_PLOT = list(range(4, 20))
-
+TWEEZERS_TO_PLOT = list(range(4, 21))  # Includes TW 20
+PLOT_SURVIVAL_PER_TWEEZER = True
 # Examples:
-# TWEEZERS_TO_PLOT = [1, 7, 13, 19, 25, 31]
+TWEEZERS_TO_PLOT = [15,]
 # TWEEZERS_TO_PLOT = [1, 2, 3, 4, 5, 6]
 # TWEEZERS_TO_PLOT = [33]
 
@@ -89,10 +89,10 @@ SAVE_CSV = False
 PLOT_INDIVIDUAL_TWEEZERS = False
 
 # Three panels: all selected tweezers, grouped by image number
-PLOT_ALL_TWEEZERS = True
+PLOT_ALL_TWEEZERS = False
 
 # Survival probability versus the selected normal scan parameter.
-PLOT_SURV_PROB_SCAN = False
+PLOT_SURV_PROB_SCAN = True
 
 # Survival versus hold time between images 1 and 2.
 PLOT_SURV_PROB = False
@@ -252,11 +252,11 @@ TWEEZERS_4X4_TO_PLOT = list(range(1, 17))
 # =============================================================================
 
 One_D = True
-
+PLOT_GENERAL_SCANS = True
 SCAN_NAMES = [
     "LAC_Frq",                     # 0
     "LAC_Pow",                     # 1
-    "SisyphusImg_Frq",             # 2
+    "Parametric_Mod_Freq",             # 2
     "SisyphusImg_Pow",             # 3
     "ImagingFluo_SetPoint",        # 4
     "QuantizAxis_Y_Coils_Current",# 5
@@ -268,7 +268,7 @@ SCAN_NAMES = [
 SCAN_UNITS = [
     "MHz",  # LAC_Frq
     "dB",   # LAC_Pow
-    "MHz",  # SisyphusImg_Frq
+    "kHz",  # Parametric_Mod_Freq
     "dB",   # SisyphusImg_Pow
     "MHz",  # ImagingFluo_SetPoint (verify actual units)
     "V",    # QuantizAxis_Y_Coils_Current
@@ -800,7 +800,90 @@ def plot_mj0_4x4_survival(df, analyser, dataset_label):
 
     return fig, individual_fig
 
+def plot_individual_survival_vs_scan(df, analyser, dataset_label):
+    if len(PLOT_AXES) != 1:
+        print("Individual survival requires a 1D scan.")
+        return None
 
+    parameter = SCAN_NAMES[PLOT_AXES[0]]
+    unit = SCAN_UNITS[PLOT_AXES[0]]
+
+    if "second_shot" not in df.columns:
+        print("Missing global: second_shot")
+        return None
+
+    x = np.round(scalar_per_shot(df[parameter], parameter), 6)
+    valid = np.isfinite(x)
+    valid &= scalar_per_shot(df["second_shot"], "second_shot") != 0
+
+    # Use the same fixed scan dimensions as the pooled plot.
+    for name in SCAN_NAMES:
+        if name == parameter:
+            continue
+        value = choose_fixed_value(df, name)
+        values = scalar_per_shot(df[name], name)
+        valid &= np.isfinite(values)
+        valid &= np.isclose(values, value, rtol=1e-7, atol=1e-9)
+
+    fig = plt.figure(105, figsize=(12, 8))
+    fig.clear()
+    ax = fig.add_subplot(111)
+    colors = plt.cm.tab20(np.linspace(0, 1, len(TWEEZERS_TO_PLOT)))
+    plotted = 0
+
+    for color, tw in zip(colors, TWEEZERS_TO_PLOT):
+        col1 = f"tw{tw}_occupied"
+        col2 = f"tw{tw}_occupied_2nd"
+
+        if col1 not in analyser.columns or col2 not in analyser.columns:
+            print(f"Missing occupancy data for TW {tw}")
+            continue
+
+        occ1 = scalar_per_shot(analyser[col1], col1)
+        occ2 = scalar_per_shot(analyser[col2], col2)
+
+        loaded = (
+            valid
+            & np.isfinite(occ1)
+            & np.isfinite(occ2)
+            & (occ1 == 1)
+        )
+        if not np.any(loaded):
+            continue
+
+        grouped = (
+            pd.DataFrame({
+                "x": x[loaded],
+                "survived": (occ2[loaded] == 1).astype(int),
+            })
+            .groupby("x", sort=True)["survived"]
+            .agg(["sum", "count"])
+        )
+
+        probability = grouped["sum"] / grouped["count"]
+        sem = np.sqrt(
+            probability * (1 - probability) / grouped["count"]
+        )
+
+        ax.errorbar(
+            grouped.index, probability, yerr=sem,
+            fmt="o-", capsize=2, markersize=3,
+            color=color, label=f"TW {tw}",
+        )
+        plotted += 1
+
+    if not plotted:
+        plt.close(fig)
+        return None
+
+    ax.set_xlabel(f"{parameter} ({unit})")
+    ax.set_ylabel("Conditional survival probability")
+    ax.set_title(f"Individual survival Image 1 → 2 — {dataset_label}")
+    ax.set_ylim(-0.05, 1.05)
+    ax.grid(alpha=0.25)
+    ax.legend(title="Tweezer", ncol=3, fontsize=8)
+    fig.tight_layout()
+    return fig
 def plot_4x4_fluorescence(results, dataset_label):
 
     parameter = "SisyphusImg_Frq_2"
@@ -3277,7 +3360,7 @@ def main():
                 ) == 1
             )
 
-            keep = rearr_enabled & valid
+            eep = (~rearr_enabled) | valid
 
             n_before = len(df)
             df = df.loc[keep].copy()
@@ -3308,7 +3391,7 @@ def main():
     ):
         print("\n===== MJ0 RESULTS =====")
         print([
-            str(column) for column in analyser.col
+            str(column) for column in analyser.columns
             if "mj0" in str(column).lower()
         ])
 
@@ -3379,8 +3462,11 @@ def main():
     )
 
     if not mj0_4x4_enabled:
-        plt.close(103)
-        plt.close(104)
+        for figure_id in (103, 104):
+            try:
+                plt.close(figure_id)
+            except KeyError:
+                pass  # Figure hasn't been created; nothing to close.
 
     mj1_enabled = (
         "MJ1_Spectroscopy" in df.columns
@@ -3551,9 +3637,12 @@ def main():
         if figures_to_save:
             plt.show()
 
+    # Spectroscopy plots above remain available.
+    # Continue into general 1D/2D plotting when requested.
+    if not PLOT_GENERAL_SCANS:
         return
-    validate_scan_configuration(df)
 
+    validate_scan_configuration(df)
     paths = df["filepath"]
     analyser = df["FluoAnalyser_tweez"]
     dataset_label = make_dataset_label(paths)
@@ -3708,7 +3797,14 @@ def main():
             figures.append(
                 ("survival_vs_scan", survival_scan_figure)
             )
-
+    if PLOT_SURV_PROB_SCAN and PLOT_SURVIVAL_PER_TWEEZER:
+        individual_survival = plot_individual_survival_vs_scan(
+            df, analyser, dataset_label
+        )
+        if individual_survival is not None:
+            figures.append(
+                ("individual_survival_vs_scan", individual_survival)
+            )
     if PLOT_INDIVIDUAL_TWEEZERS:
         figures += plot_individual_tweezers(results, dataset_label)
 

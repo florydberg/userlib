@@ -30,7 +30,11 @@ if True: ## Selects ##
     Orca_Labscript_delay= 9*msec
 
     if co:
-        Orca_Camera.camera_attributes['EXPOSURE TIME'] = GLOBALS['FluoImaging_duration'] * 1e-6
+        Orca_extra_exposure = 1*ms
+
+        Orca_Camera.camera_attributes['EXPOSURE TIME'] = (
+            GLOBALS['FluoImaging_duration'] + Orca_extra_exposure
+        ) / sec
 
         Orca_Camera.camera_attributes['SUBARRAY MODE'] = 1
 
@@ -79,6 +83,22 @@ delta_imaging = 0
 aom_dark_before_shutter = 2*usec
 
 start()
+t+=dt
+
+# Close the blue imaging shutter before preparing the MOT beams.
+Shutter_ImagingBlue.go_high(t)
+
+# Existing closing time is 10 ms; allow another 2 ms margin.
+t += shutter_time_close + 2*dt
+
+awg_trigger.go_low(t)
+# Always provide the VVA bias, including when heating is disabled.
+vva_segment(
+    t,
+    frequency=0,
+    amplitude=0,
+    offset=GLOBALS["Parametric_Carrier_Amp"],
+)
 # Keep QRF selected throughout shot startup.
 RF_switch_QRF_gate.go_high(t)
 RF_switch_AWG_gate.go_low(t)
@@ -114,8 +134,7 @@ t+=dt +0*ms #set to 10 ms to check
 # main_board.set_ctrl_out({'output 0': ('fixed', 'high level')})
 if sel_tweezer:
     # Keep the shutter closed during the existing PID preparation.
-    Shutter_ImagingBlue.go_high(t)
-
+    t+=dt
     BlueImaging_AOM_TTL(t + dt, True)
     PID_blue_HOLD_TTL(t + 2*dt, False)
 
@@ -128,7 +147,7 @@ if sel_tweezer:
 
 else:
     # Prepare the imaging power behind the closed shutter.
-    Shutter_ImagingBlue.go_high(t)
+    t+=dt
 
     BlueImaging_AOM_TTL(t + dt, True)
     PID_blue_HOLD_TTL(t + 2*dt, False)
@@ -513,8 +532,8 @@ for i in range(0,GLOBALS['n_loop']):
         if not sel_abs_image and not sel_tweezer: # if no absorption imaging, we can use the same beam for fluorescence, otherwise we can change the frequency and power for fluorescence 
             ImagingBeam.DDS.setfreq(t, GLOBALS['ImagingFluo_Frq']/1e6*1e3)
             ImagingBeam.DDS.setamp(t, GLOBALS['ImagingFluo_Pow']*1e2)
-            ImagingTweezBeam.DDS.setfreq(t,GLOBALS['ImagingFluo_Frq']/1e6*1e3)
-            ImagingTweezBeam.DDS.setamp(t, GLOBALS['ImagingFluo_Pow']*1e2)
+            # ImagingTweezBeam.DDS.setfreq(t,GLOBALS['ImagingFluo_Frq']/1e6*1e3)
+            # ImagingTweezBeam.DDS.setamp(t, GLOBALS['ImagingFluo_Pow']*1e2)
 
         t+=GLOBALS['FluoImaging_duration'] # tweezer or MOT stays on during fluo imaging
 
@@ -870,19 +889,156 @@ for i in range(0,GLOBALS['n_loop']):
 
 
     if GLOBALS['second_shot']:
-    
+        
         t += dt
 
         if GLOBALS["Parametric_heating"]:
-            # --------------------------------------------
-            # Settings — all defined where they are used
-            # --------------------------------------------
-            frequency = GLOBALS["Parametric_Mod_Freq"]  # Already in Hz
-            depth = GLOBALS["Parametric_Mod_Amp"]
-            carrier = GLOBALS["Parametric_Carrier_Amp"]
 
-            heating_duration = 100*ms
-            relock_time = 1*ms
+            # True: both LUT corrections, calibrated for 5–200 kHz.
+            # False: direct frequency and amplitude from Runmanager.
+            USE_VVA_LUT = False
+
+            frequency = float(GLOBALS["Parametric_Mod_Freq"])  # Already Hz
+            carrier = float(GLOBALS["Parametric_Carrier_Amp"])  # DC offset
+            requested_amp = float(GLOBALS["Parametric_Mod_Amp"])
+
+            if not all(np.isfinite(x) for x in (
+                frequency, carrier, requested_amp
+            )):
+                raise ValueError("VVA settings must be finite.")
+
+            if frequency <= 0:
+                raise ValueError("Modulation frequency must be positive.")
+
+            if not 0 <= carrier <= 1:
+                raise ValueError("VVA DC offset must be between 0 and 1.")
+
+            if requested_amp < 0:
+                raise ValueError("Modulation amplitude must be nonnegative.")
+
+            if USE_VVA_LUT:
+
+                # In LUT mode, requested_amp is the reference amplitude
+                # at 200 kHz. This does not guarantee equal optical depth.
+                if not np.isclose(carrier, 0.9, rtol=0, atol=1e-9):
+                    raise ValueError("This LUT requires DC offset 0.9.")
+
+                if not 0 <= requested_amp <= 0.1:
+                    raise ValueError(
+                        "LUT reference amplitude must be between 0 and 0.1."
+                    )
+
+                if not 5e3 <= frequency <= 200e3:
+                    raise ValueError(
+                        "VVA LUT covers 5–200 kHz. "
+                        "Set USE_VVA_LUT = False for direct operation."
+                    )
+
+                # First-pass calibration.
+                lut_frequency_hz = 1000 * np.array([
+                    1, 5, 20, 30, 40, 50,
+                    80, 100, 120, 150, 180, 200
+                ], dtype=float)
+
+                lut_sideband_dbm = np.array([
+                    -39.75, -36.38, -31.11, -31.41, -31.58, -32.23,
+                    -35.00, -37.07, -38.52, -42.13, -45.49, -47.48
+                ], dtype=float)
+
+                response_dbm = np.interp(
+                    frequency,
+                    lut_frequency_hz,
+                    lut_sideband_dbm,
+                )
+
+                first_correction = 10 ** ((-47.48 - response_dbm) / 20)
+
+                # Second-pass calibration, measured after the first LUT.
+                residual_frequency_hz = (
+                    1000 * np.arange(5, 201, 5, dtype=float)
+                )
+
+                residual_sideband_dbm = np.array([
+                    -33.05,  #   5 kHz
+                    -31.80,  #  10
+                    -32.33,  #  15
+                    -33.52,  #  20
+                    -33.26,  #  25
+                    -33.12,  #  30
+                    -33.15,  #  35
+                    -33.33,  #  40
+                    -33.26,  #  45
+                    -33.25,  #  50
+                    -33.11,  #  55
+                    -33.09,  #  60
+                    -32.95,  #  65
+                    -32.99,  #  70
+                    -32.98,  #  75
+                    -32.88,  #  80
+                    -32.85,  #  85
+                    -32.85,  #  90
+                    -32.81,  #  95
+                    -32.73,  # 100
+                    -32.83,  # 105
+                    -33.05,  # 110
+                    -33.11,  # 115
+                    -33.26,  # 120
+                    -33.13,  # 125
+                    -32.99,  # 130
+                    -32.83,  # 135
+                    -32.74,  # 140
+                    -32.60,  # 145
+                    -32.47,  # 150
+                    -32.34,  # 155
+                    -32.27,  # 160
+                    -32.24,  # 165
+                    -32.15,  # 170
+                    -32.13,  # 175
+                    -32.20,  # 180
+                    -32.04,  # 185
+                    -31.97,  # 190
+                    -32.01,  # 195
+                    -31.85,  # 200
+                ], dtype=float)
+
+                residual_dbm = np.interp(
+                    frequency,
+                    residual_frequency_hz,
+                    residual_sideband_dbm,
+                )
+
+                second_correction = 10 ** ((-31.85 - residual_dbm) / 20)
+
+                depth = (
+                    requested_amp
+                    * first_correction
+                    * second_correction
+                )
+
+            else:
+
+                # Direct mode: no LUT correction or LUT frequency restriction.
+                depth = requested_amp
+
+            # Applies in both modes.
+            if carrier - depth < -1e-12 or carrier + depth > 1 + 1e-12:
+                raise ValueError(
+                    f"VVA waveform exceeds AWG headroom: "
+                    f"offset={carrier:g}, amplitude={depth:g}. "
+                    "Require offset - amplitude >= 0 and "
+                    "offset + amplitude <= 1."
+                )
+
+            mode = "LUT" if USE_VVA_LUT else "DIRECT"
+            print(
+                f"VVA {mode}: {frequency / 1000:g} kHz, "
+                f"DC offset={carrier:.3f}, "
+                f"requested amplitude={requested_amp:.6f}, "
+                f"actual sine amplitude={depth:.6f}"
+            )
+
+            heating_duration = 1000 * ms
+            relock_time = 1 * ms
 
             if not (
                 sel_tweezer
@@ -904,52 +1060,45 @@ for i in range(0,GLOBALS['n_loop']):
                 )
 
             # Start after image 1 and its preparation finish.
-            cursor = first_image_sequence_end+ 10*dt
+            cursor = first_image_sequence_end + 10 * dt
 
             # No Sisyphus cooling during heating.
             TABLE_MODE_OFF("Sisyphus", cursor)
-            cursor += 10*dt
+            cursor += 10 * dt
 
-            # --------------------------------------------
-            # Prepare and start AWG; QRF remains selected
-            # --------------------------------------------
-            standing_envelope(
+            # Freeze the settled PID output before modulation.
+            # QRF and AWG DC bias remain on.
+            PID_Tweez_HOLD_TTL(cursor, True)
+
+            # Allow HOLD to engage before starting modulation.
+            cursor += 100 * us
+
+            actual_heating_duration = vva_segment(
                 cursor,
-                para_frequency=frequency,
-                para_amplitude=depth,
-                base_frequency=80e6,
-                duration=1e-3,
-                carrier_amplitude=carrier,
+                frequency=frequency,
+                amplitude=depth,
+                offset=carrier,
+                heating_duration=heating_duration / sec,
             )
 
-            awg_trigger.go_low(cursor)
-            cursor += dt
+            # Explicit rising-edge trigger starts heating.
             awg_trigger.go_high(cursor)
-            awg_trigger.go_low(cursor + 2*usec)
+            awg_trigger.go_low(cursor + 50 * us)
 
-            cursor += 2*usec + 10*usec
+            heating_end = cursor + actual_heating_duration * sec
 
-            # --------------------------------------------
-            # Freeze PID, then select AWG
-            # --------------------------------------------
-            PID_Tweez_HOLD_TTL(cursor, True)
-            cursor += 100*usec
+            # Automatically return to the SAME DC bias.
+            # No trigger and no AWG stop at heating_end.
+            vva_segment(
+                heating_end,
+                frequency=0,
+                amplitude=0,
+                offset=carrier,
+            )
 
-            RF_switch_QRF_gate.go_low(cursor)
-            RF_switch_AWG_gate.go_high(cursor)
-
-            # Exactly 100 ms on the AWG path.
-            heating_end = cursor + heating_duration
-
-            # --------------------------------------------
-            # Restore QRF, then resume feedback
-            # --------------------------------------------
-            RF_switch_AWG_gate.go_low(heating_end)
-
-            qrf_return = heating_end 
-            RF_switch_QRF_gate.go_high(qrf_return)
-
-            feedback_resume = qrf_return + 100*usec
+            # Allow the AWG to return to its DC baseline
+            # before restoring PID feedback.
+            feedback_resume = heating_end + 100*us
             PID_Tweez_HOLD_TTL(feedback_resume, False)
 
             ready = feedback_resume + relock_time

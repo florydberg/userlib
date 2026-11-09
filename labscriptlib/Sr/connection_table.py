@@ -511,8 +511,8 @@ if co:
                             },
                             
                             manual_mode_camera_attributes = {
-                                # 'TRIGGER SOURCE': 1, #1 internal, 2 external
-                                # 'TRIGGER MODE': 2.0,
+                                'TRIGGER SOURCE': 1, #1 internal, 2 external
+                                'TRIGGER MODE': 2.0,
                             },
                             ) # ref file:///C:/Users/florydberg01/Documents/Orca-settings/propC15550-20UP_en.html
        

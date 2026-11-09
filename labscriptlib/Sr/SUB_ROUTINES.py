@@ -550,7 +550,85 @@ if True: # === AWG Tweezer Embedding ===
             static_axis.pass_sample(tt, sample_static, step_label)   
 
         return move_duration*usec
+def dc_offset_and_mod(
+    tt,
+    para_frequency,
+    para_amplitude,
+    base_frequency,
+    duration,
+    carrier_amplitude=0.5,
+):
+    """
+    VVA control waveform: DC offset + sine.
 
+    Existing arguments are retained:
+      carrier_amplitude = DC offset, fraction of AWG full scale
+      para_amplitude    = sine PEAK amplitude, fraction of full scale
+      base_frequency    = unused; QRF supplies the RF carrier
+
+    These amplitudes are NOT volts or optical modulation depth.
+    """
+    fs = float(sample_rate)
+    fm = float(para_frequency)
+    offset = float(carrier_amplitude)
+    amplitude = float(para_amplitude)
+    duration = float(duration)
+
+    if not all(np.isfinite(x) for x in (
+        fs, fm, offset, amplitude, duration
+    )):
+        raise ValueError("Waveform parameters must be finite.")
+
+    if fs <= 0 or duration <= 0 or fm < 0 or fm >= fs / 2:
+        raise ValueError("Invalid sample rate, duration, or frequency.")
+
+    # Keep all samples positive and within the DAC range.
+    if amplitude < 0 or offset - amplitude < 0 or offset + amplitude > 1:
+        raise ValueError(
+            "Require amplitude >= 0, offset - amplitude >= 0, "
+            "and offset + amplitude <= 1."
+        )
+
+    num_samples = int(round(duration * fs))
+
+    if num_samples < 4096 or num_samples % 4096:
+        raise ValueError(
+            "Duration must give a multiple of 4096 samples."
+        )
+
+    buffer_duration = num_samples / fs
+
+    if amplitude > 0 and fm > 0:
+        cycles = fm * buffer_duration
+        if not np.isclose(cycles, round(cycles), rtol=0, atol=1e-8):
+            raise ValueError(
+                "Buffer must contain whole modulation cycles "
+                "for seamless looping."
+            )
+
+    tau = np.arange(num_samples, dtype=np.float64) / fs
+
+    signal = offset + amplitude * np.sin(2 * np.pi * fm * tau)
+    sample = np.rint(32767 * signal).astype(np.int16)
+
+    label = (
+        "standing_vva_control_"
+        + hashlib.sha256(sample.tobytes()).hexdigest()[:12]
+    )
+
+    print(
+        f"VVA control: offset={offset:.4f} FS, "
+        f"sine peak={amplitude:.4f} FS, "
+        f"frequency={fm:g} Hz, "
+        f"buffer={buffer_duration:g} s"
+    )
+
+    samples = sample.tolist()
+
+    Vertical.pass_sample(tt, samples.copy(), label)
+    Horizontal.pass_sample(tt, samples.copy(), label)
+
+    return buffer_duration
 def standing_envelope(tt, para_frequency, para_amplitude, base_frequency,
                       duration, carrier_amplitude=0.5):
 
@@ -857,7 +935,6 @@ if True: # === MOTs ===
         MOT_Blue3D_AOM_TTL(tt, True)
         tt+=load_time
         return tt
-    
     def BlueMot_load_Table(tt, load_time):
         tt+=dt        
         COILSmain_SwitchON_TTL(tt, True)
@@ -1823,3 +1900,101 @@ if True: # === MOTs ===
         # tt+=dt
 
         return tt
+    def vva_segment(tt, frequency, amplitude, offset, heating_duration=None):
+        from fractions import Fraction
+        import math
+
+        fs = int(round(sample_rate))
+        offset = float(offset)
+        amplitude = float(amplitude)
+
+        if not (
+            np.isfinite(offset)
+            and np.isfinite(amplitude)
+            and amplitude >= 0
+            and offset - amplitude >= 0
+            and offset + amplitude <= 1
+        ):
+            raise ValueError("VVA waveform must remain between 0 and 1 full scale.")
+
+        if heating_duration is None:
+            # A small constant buffer, repeated indefinitely.
+            n_samples = 4096
+            samples = np.full(
+                n_samples, round(32767 * offset), dtype=np.int16
+            )
+            label = "standing_vva_bias"
+            actual_duration = 0.0
+
+        else:
+            frequency = float(frequency)
+
+            if not np.isfinite(frequency) or not 0 < frequency < fs / 2:
+                raise ValueError("Invalid VVA modulation frequency.")
+
+            # Whole sine cycles AND a multiple of 4096 samples.
+            # Remove insignificant floating-point noise in the frequency.
+            frequency_fraction = Fraction(str(frequency)).limit_denominator(1000)
+            ratio = frequency_fraction / fs
+            period_samples = ratio.denominator
+            n_samples = (
+                4096 * period_samples
+                // math.gcd(4096, period_samples)
+            )
+
+            buffer_duration = n_samples / fs
+            loops = int(round(heating_duration / buffer_duration))
+            if not 1 <= loops <= 0xFFFFF:
+                raise ValueError(
+                    f"Cannot represent heating duration: "
+                    f"sample_rate={fs} Hz, "
+                    f"frequency={frequency!r} Hz, "
+                    f"buffer_samples={n_samples}, "
+                    f"buffer_duration={buffer_duration:.9g} s, "
+                    f"requested_duration={heating_duration:.9g} s, "
+                    f"loops={loops}"
+                )
+
+            actual_duration = loops * buffer_duration
+
+            if not np.isclose(
+                actual_duration, heating_duration, rtol=0, atol=1 / fs
+            ):
+                raise ValueError(
+                    f"Requested heating duration {heating_duration:g} s "
+                    f"is incompatible with an exact seamless buffer. "
+                    f"Nearest duration is {actual_duration:g} s."
+                )
+
+            tau = np.arange(n_samples, dtype=np.float64) / fs
+            samples = np.rint(
+                32767 * (
+                    offset
+                    + amplitude * np.sin(2 * np.pi * frequency * tau)
+                )
+            ).astype(np.int16)
+
+            label = f"standing_vva_heat_{loops}"
+
+        # Send samples for BOTH baseline and heating.
+        for output in (Vertical, Horizontal):
+            limit = getattr(output.parent_device, "max_sample_size", None)
+
+            if limit is not None and n_samples > limit:
+                raise ValueError(
+                    f"VVA buffer needs {n_samples} samples; "
+                    f"configured segment capacity is {limit}."
+                )
+
+            trigger_device = output.trigger_device
+
+            try:
+                # Only store the waveform.
+                # Generate no automatic triggers on either channel.
+                output.trigger_device = None
+                output.pass_sample(tt, samples.tolist(), label)
+
+            finally:
+                output.trigger_device = trigger_device
+
+        return actual_duration

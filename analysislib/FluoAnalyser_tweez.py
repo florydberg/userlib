@@ -21,8 +21,8 @@ from lyse import Run, data, path
 NROWS = 6
 NCOLS = 6
 
-X0 = 130
-Y0 = 117
+X0 = 128
+Y0 = 118
 DX = 9
 DY = 9
 
@@ -40,13 +40,13 @@ PLOT_RAW_IMAGE = False
 PLOT_BACKGROUND_MASK = False
 SAVE_PLOT = False
 SAVE_SCRIPT = True
-ATOM_THRESHOLD_FIRST = 400.0
+ATOM_THRESHOLD_FIRST = 250.0
 ATOM_THRESHOLD_SECOND = 250.0
 ATOM_THRESHOLD_THIRD = 250.0
 
 # One common intensity scale for every panel.
-VMIN = 20
-VMAX = 90
+VMIN = 0
+VMAX = 60
 
 MOSAIC_GAP = 2
 

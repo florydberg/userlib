@@ -271,7 +271,15 @@ class SpectrumAWGWorker(Worker):
         # self.AWG.card_force_trigger() # Start replay without a hardware trigger
 
         return {}
+    def _read_samples(self, group, channel, index):
+        sample_group = group[channel]["sample"]
+        key = str(index)
 
+        if key in sample_group:
+            return np.asarray(sample_group[key][...], dtype=np.int16)
+
+        # Support older shot files.
+        return np.asarray(sample_group.attrs[key], dtype=np.int16)
     def dds_static(self, values=None, amps=100):
         
         if values is False:
@@ -598,11 +606,12 @@ class SpectrumAWGWorker(Worker):
                         self.smart_cache = {} # Reset smart programming and start writing memory from the beginning otherwise monsters will arise
                         self.smart_cache[hash('manual')] = 0 # reserve first memory segment for manual programming
 
+                    self._vva_baseline_running = False
 
                     for index in range(shot_seq_length): #index of sequences
                         if debugging_mode:
                             print('Starting the configuration of sequence step '+str(index))
-                        index_h5 = str(index) # The index in the h5 file is a str
+                        index_h5 = str(index)
                         instructions={}
                         size=np.zeros(self.ch_num)
                         for ch in self.channels:
@@ -627,10 +636,7 @@ class SpectrumAWGWorker(Worker):
                         waveform_hash = hashlib.sha256()
 
                         for ch in self.channels:
-                            channel_data = np.asarray(
-                                group[ch]["sample"].attrs[index_h5],
-                                dtype=np.int16,
-                            )
+                            channel_data = self._read_samples(group, ch, index_h5)
 
                             waveform_hash.update(ch.encode("ascii"))
                             waveform_hash.update(str(channel_data.shape).encode("ascii"))
@@ -653,8 +659,16 @@ class SpectrumAWGWorker(Worker):
                             for ch in self.channels:
                                 if debugging_mode:
                                     print('channel '+str(ch))
-                                data = group[ch]["sample"].attrs[index_h5]
-                        
+                                data = self._read_samples(group, ch, index_h5)
+                                print(
+                                "[AWG DATA]",
+                                "step =", index,
+                                "channel =", ch,
+                                "label =", instruction_label,
+                                "min =", int(data.min()),
+                                "max =", int(data.max()),
+                                "samples =", data.size,
+                                )
                                 if index_h5 in group[ch]["labels"].attrs:
                                     initial_values[memory_index] = group[ch]["labels"].attrs[index_h5]
 
@@ -668,22 +682,96 @@ class SpectrumAWGWorker(Worker):
                             self.AWG.transfer_sequence_replay_samples(memory_index,data_combined)
 
                         ## SET UP THE SEQUENCE STEPS    
-                        seq_index=index 
-                        print(f'seq_index {seq_index}')
-                        if index!=last_index:
-                            self.AWG.seq_set_sequence_step(seq_index,memory_index,seq_index+1,n_loop,'always',last_step=False) #TODO: include loop_count=1000 in the labscrip command generate_multiple_tones/ontrigger
-                            if debugging_mode:
-                                print('more steps:...')
+                        seq_index = index
+
+                        if isinstance(instruction_label, bytes):
+                            instruction_label = instruction_label.decode()
+
+                        if instruction_label == "standing_vva_bias":
+                            # Wait on the baseline until the heating trigger.
+                            # The final baseline loops back to itself.
+                            next_step = (
+                                seq_index + 1
+                                if index != last_index
+                                else seq_index
+                            )
+
+                            self.AWG.seq_set_sequence_step(
+                                seq_index,
+                                memory_index,
+                                next_step,
+                                1,
+                                "on_trigger",
+                                last_step=False,
+                            )
+
+                            if index == last_index:
+                                self._vva_baseline_running = True
+
+                        elif instruction_label.startswith(
+                            "standing_vva_heat_"
+                        ):
+                            loops = int(
+                                instruction_label.rsplit("_", 1)[1]
+                            )
+                            print(
+                                "AWG sequence:",
+                                [
+                                    (key, group["0"]["labels"].attrs[key])
+                                    for key in sorted(
+                                        group["0"]["labels"].attrs.keys(),
+                                        key=int,
+                                    )
+                                ],
+                            )
+                            if index == last_index:
+                                raise ValueError(
+                                    "VVA heating must end with a DC baseline."
+                                )
+
+                            self.AWG.seq_set_sequence_step(
+                                seq_index,
+                                memory_index,
+                                seq_index + 1,
+                                loops,
+                                "always",
+                                last_step=False,
+                            )
+
                         else:
-                            self.AWG.seq_set_sequence_step(seq_index,memory_index,seq_index,n_loop,'always',last_step=True) 
-                            if debugging_mode:
-                                print('...last step! Sequence ended.')
+                            # Preserve existing behavior for other waveforms.
+                            self.AWG.seq_set_sequence_step(
+                                seq_index,
+                                memory_index,
+                                (
+                                    seq_index + 1
+                                    if index != last_index
+                                    else seq_index
+                                ),
+                                n_loop,
+                                "always",
+                                last_step=(index == last_index),
+                            )
+                            print('...last step! Sequence ended.')
                     if len(group['0'].attrs)>0:
-                        # self.AWG.card_write_setup() # TODO: Do we have to call that every shot or just once after the initialization?
+                        first_label = group["0"]["labels"].attrs["0"]
+                        if isinstance(first_label, bytes):
+                            first_label = first_label.decode()
+
+                        vva_shot = first_label == "standing_vva_bias"
+
+                        if vva_shot:
+                            # External triggers advance the sequence.
+                            # No automatic software trigger.
+                            self.AWG.set_trigger_or_mask(["ext0"])
+
                         self.AWG.card_start()
                         self.AWG.card_enable_trigger()
-                        # self.AWG.card_force_trigger() #TODO: force trigger
 
+                        if vva_shot:
+                            # ONE forced trigger starts the DC baseline.
+                            # The later FPGA pulse starts heating.
+                            self.AWG.card_force_trigger()
             else:
                 with h5py.File(h5_file,'r') as f:
                     new_geometry_path = f[f"globals/Calibration AWG"].attrs['geometry_path']
@@ -705,8 +793,9 @@ class SpectrumAWGWorker(Worker):
         return initial_values
 
     def transition_to_manual(self):
-        if True:
+        if not getattr(self, "_vva_baseline_running", False):
             self.AWG.card_stop()
+
         return True
 
     def shutdown(self):
@@ -714,7 +803,9 @@ class SpectrumAWGWorker(Worker):
         self.AWG.card_close()
 
     def abort_buffered(self):
-        return self.transition_to_manual()
+        self._vva_baseline_running = False
+        self.AWG.card_stop()
+        return True
 
     def abort_transition_to_buffered(self):
         return True
