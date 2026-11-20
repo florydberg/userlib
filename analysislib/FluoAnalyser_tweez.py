@@ -17,12 +17,20 @@ from lyse import Run, data, path
 # ============================================================
 # SETTINGS
 # ============================================================
+# 6x6:
+# NROWS = 6
+# NCOLS = 6
 
-NROWS = 6
-NCOLS = 6
+# X0 = 131
+# Y0 = 118
+# DX = 9
+# DY = 9
+# 10x10
+NROWS = 10
+NCOLS = 10
 
-X0 = 128
-Y0 = 118
+X0 = 112
+Y0 = 100
 DX = 9
 DY = 9
 
@@ -30,7 +38,9 @@ DY = 9
 # Tray=3 therefore gives a 5 x 5 integration region.
 TRAY = 3
 # TRAY = 2
-
+# Background ROI grid
+BG_GAP = 5  # pixels between the BG and tweezer ROI edges
+BG_COLOR = "blue"
 
 EFFECTIVE_PIXEL_SIZE_UM = 1.127
 
@@ -40,9 +50,9 @@ PLOT_RAW_IMAGE = False
 PLOT_BACKGROUND_MASK = False
 SAVE_PLOT = False
 SAVE_SCRIPT = True
-ATOM_THRESHOLD_FIRST = 250.0
-ATOM_THRESHOLD_SECOND = 250.0
-ATOM_THRESHOLD_THIRD = 250.0
+ATOM_THRESHOLD_FIRST = 400.0
+ATOM_THRESHOLD_SECOND = 400.0
+ATOM_THRESHOLD_THIRD = 400.0
 
 # One common intensity scale for every panel.
 VMIN = 0
@@ -56,6 +66,12 @@ USE_SAME_BACKGROUND_MASK = False
 
 BACKGROUND_CENTER = (130, 120)
 BACKGROUND_RADIUS = 55
+
+# 10x10:
+BACKGROUND_CENTER = (154, 141)
+BACKGROUND_RADIUS = 47
+USE_SAME_BACKGROUND_MASK = True
+
 
 FIGURE_NAME = "Tweezer_analysis"
 
@@ -499,7 +515,7 @@ def plot_diagnostic_images(image, background_mask_array, centers, background_val
 
     return fig
 
-def plot_results(images, roi_sets, labels, centers):
+def plot_results(images, roi_sets, labels, centers, bg_centers):
     """One figure: shots in columns, views in rows, shared colour bar."""
     view_count = int(PLOT_FULL_IMAGES) + int(PLOT_MOSAICS)
 
@@ -578,7 +594,27 @@ def plot_results(images, roi_sets, labels, centers):
                     linewidths=0.8,
                 )
             )
+            # Blue rectangles for background ROIs
+            bg_rectangles = [
+                Rectangle(
+                    (
+                        cx - TRAY + 0.5,
+                        cy - TRAY + 0.5,
+                    ),
+                    2 * TRAY - 1,
+                    2 * TRAY - 1,
+                )
+                for cx, cy in bg_centers
+            ]
 
+            ax.add_collection(
+                PatchCollection(
+                    bg_rectangles,
+                    facecolors="none",
+                    edgecolors="blue",
+                    linewidths=0.8,
+                )
+            )
             height, width = image.shape
             xticks = np.linspace(0, width - 1, 5)
             yticks = np.linspace(0, height - 1, 5)
@@ -636,7 +672,22 @@ centers = np.array(
     ],
     dtype=int,
 )
+# Background grid: same dimensions and spacing as tweezers
+roi_width = 2 * TRAY - 1
 
+bg_x0 = X0 - (NCOLS - 1) * DX - roi_width - BG_GAP
+
+bg_centers = np.array(
+    [
+        (bg_x0 + column * DX, Y0 + row * DY)
+        for row in range(NROWS)
+        for column in range(NCOLS)
+    ],
+    dtype=int,
+)
+
+print(f"Background grid: {NROWS}x{NCOLS}")
+print(f"BG X range: {bg_centers[:, 0].min()} to {bg_centers[:, 0].max()}")
 # Read shot metadata once.
 metadata = data(path)
 n_loop = int(metadata["n_loop"])
@@ -649,6 +700,8 @@ roi_sets = []
 labels = []
 
 with Run(path).open("r+") as shot:
+    h5_open_time = time.perf_counter()
+
     first_image = load_image(shot, "TweezFluo", n_loop)
 
     first_mask = background_mask(
@@ -668,12 +721,6 @@ with Run(path).open("r+") as shot:
         first_background,
     )
 
-    # Preserve the original result definition for compatibility.
-    # This value is approximately zero by construction.
-    shot.save_result(
-        "background_integral",
-        np.mean(first_background_pixels - first_background),
-    )
 
     # Save the actual background level separately.
     shot.save_result("background_mean", first_background)
@@ -708,7 +755,21 @@ with Run(path).open("r+") as shot:
 
     else:
         raise ValueError(f"Unknown Orca_ROI setting: {camera_roi!r}")
+    # Background ROI: same 5x5 integration as tweezers
+    background_rois_first = extract_rois(first_corrected, bg_centers)
 
+    background_integrals_first = background_rois_first.sum(
+        axis=(1, 2), dtype=np.float64
+    )
+
+    for index, integral in enumerate(background_integrals_first, start=1):
+        shot.save_result(f"bg{index}_integral", float(integral))
+
+    # Keep legacy result for compatibility
+    shot.save_result(
+        "background_integral",
+        float(np.mean(background_integrals_first))
+    )
     first_rois = extract_rois(first_corrected, centers)
     first_integrals = first_rois.sum(axis=(1, 2))
     # ------------------------------------------------------------
@@ -733,7 +794,8 @@ with Run(path).open("r+") as shot:
     rearrangement_enabled = bool(
         shot_globals.get("rearrangement", False)
     )
-
+    mj0_enabled = bool(shot_globals.get("MJ0_Spectroscopy", False))
+    recapture_enabled = bool(shot_globals.get("release_recapture", False))
     # Only require 16 atoms when rearrangement is enabled
     if rearrangement_enabled:
         rearrangement_valid = n_atoms_first >= 16
@@ -796,13 +858,22 @@ with Run(path).open("r+") as shot:
         if second_image.shape[0] < 32 or second_image.shape[1] < 32:
             raise ValueError("Second image is too small for the test ROI.")
 
-        test_roi = second_image[29:32, 29:32]
-        shot.save_result(
-            "background_integral_2nd",
-            np.mean(test_roi - second_background),
-        )
 
         second_corrected = second_image - second_background
+
+        # Second shot
+        background_rois_second = extract_rois(second_corrected, bg_centers)
+        background_integrals_second = background_rois_second.sum(
+            axis=(1, 2), dtype=np.float64
+        )
+
+        for index, integral in enumerate(background_integrals_second, start=1):
+            shot.save_result(f"bg{index}_integral_2nd", float(integral))
+
+        shot.save_result(
+            "background_integral_2nd",
+            float(np.mean(background_integrals_second))
+        )
         second_rois = extract_rois(second_corrected, centers)
         second_integrals = second_rois.sum(axis=(1, 2))
         # ------------------------------------------------------------
@@ -873,29 +944,22 @@ with Run(path).open("r+") as shot:
             conditional_survival = np.nan
 
 
-        print(
-            f"MJ0 conditional survival: "
-            f"{n_survived}/{n_initial} "
-            f"= {conditional_survival:.4f}"
-        )
+        if mj0_enabled:
+            print(
+                f"MJ0 conditional survival: "
+                f"{n_survived}/{n_initial} "
+                f"= {conditional_survival:.4f}"
+            )
 
-
-        # Save scalar results so the multishot analyser can plot them
-        shot.save_result(
-            "mj0_n_initial",
-            n_initial,
-        )
-
-        shot.save_result(
-            "mj0_n_survived",
-            n_survived,
-        )
-
+        # Save results
+        shot.save_result("mj0_n_initial", int(n_initial))
+        shot.save_result("mj0_n_survived", int(n_survived))
         shot.save_result(
             "mj0_conditional_survival",
             conditional_survival,
         )
 
+        # Always include the second image
         images.append(second_corrected)
         roi_sets.append(second_rois)
         labels.append("Second image")
@@ -934,13 +998,24 @@ with Run(path).open("r+") as shot:
         if third_image.shape[0] < 32 or third_image.shape[1] < 32:
             raise ValueError("Third image is too small for the test ROI.")
 
-        test_roi = third_image[29:32, 29:32]
-        shot.save_result(
-            "background_integral_3rd",
-            np.mean(test_roi - third_background),
+        third_corrected = third_image - third_background
+
+        # Third shot: same background grid as first and second shots
+        background_rois_third = extract_rois(third_corrected, bg_centers)
+
+        background_integrals_third = background_rois_third.sum(
+            axis=(1, 2), dtype=np.float64
         )
 
-        third_corrected = third_image - third_background
+        for index, integral in enumerate(background_integrals_third, start=1):
+            shot.save_result(f"bg{index}_integral_3rd", float(integral))
+
+        # Keep legacy result for compatibility
+        shot.save_result(
+            "background_integral_3rd",
+            float(np.mean(background_integrals_third))
+        )
+
         third_rois = extract_rois(third_corrected, centers)
         third_integrals = third_rois.sum(axis=(1, 2))
 
@@ -986,11 +1061,12 @@ with Run(path).open("r+") as shot:
                 n_survived = 0
                 conditional_survival = np.nan
 
-            print(
-                f"Recapture conditional survival: "
-                f"{n_survived}/{n_initial} "
-                f"= {conditional_survival:.4f}"
-            )
+            if recapture_enabled:
+                print(
+                    f"Recapture conditional survival: "
+                    f"{n_survived}/{n_initial} "
+                    f"= {conditional_survival:.4f}"
+                )
 
             shot.save_result("recapture_n_initial", int(n_initial))
             shot.save_result("recapture_n_survived", int(n_survived))
@@ -1002,7 +1078,11 @@ with Run(path).open("r+") as shot:
         images.append(third_corrected)
         roi_sets.append(third_rois)
         labels.append("Third image")
-
+    print(
+        f"HDF5 OPEN DURATION: "
+        f"{time.perf_counter() - h5_open_time:.2f} seconds",
+        flush=True
+    )
 analysis_finished = time.perf_counter()
 
 # Archive only once, after closing the analysis file handle.
@@ -1011,8 +1091,7 @@ if SAVE_SCRIPT:
 
 archive_finished = time.perf_counter()
 
-figure = plot_results(images, roi_sets, labels, centers)
-
+figure = plot_results(images, roi_sets, labels, centers, bg_centers)
 
 if SAVE_PLOT and figure is not None:
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")

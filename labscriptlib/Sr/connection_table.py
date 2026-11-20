@@ -80,6 +80,7 @@ if f:
     DigitalOut(name='Shutter_Blue', parent_device=DO2, connection=str(3))
     DigitalOut(name='Shutter_ImagingBlue', parent_device=DO2, connection=str(5))
     DigitalOut(name='PID_Tweez_HOLD', parent_device=DO2, connection=str(6))
+    DigitalOut(name='SLM_trigger', parent_device=DO2, connection=str(7))
 
     DigitalOut(name='re707_switch', parent_device=DO2, connection=str(9))
     DigitalOut(name='re679_switch', parent_device=DO2, connection=str(10))
@@ -104,7 +105,7 @@ if f:
     AnalogOut     (name='BigCoilsV', parent_device=AO1, connection='0x18')
     AnalogOut     (name='Setpoint_imaging', parent_device=AO1, connection='0x19')
     AnalogOut     (name='Setpoint_Tweezer', parent_device=AO1, connection='0x1A')
-    AnalogOut     (name='Zio', parent_device=AO1, connection='0x1B')
+    AnalogOut     (name='Setpoint_Sisyphus', parent_device=AO1, connection='0x1B')
 
     ########################                         Floating                               ########################
     if False:

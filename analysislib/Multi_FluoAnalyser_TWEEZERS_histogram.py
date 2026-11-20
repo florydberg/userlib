@@ -13,6 +13,7 @@ import datetime, time
 # import seaborn as sns
 import pandas as pd
 from scipy.special import erf
+import re
 
 ts=time.time()
 dt=datetime.datetime.now().date()
@@ -23,7 +24,6 @@ duo=0
 saturation_conversion=False
 saving_plots=True
 saving_location=True
-n_tweezer=36
 saving_data=True
 second_shot = 1
 third_shot = 1
@@ -178,14 +178,21 @@ def plot_individual_tweezer_histograms(
 ):
     """Plot first- and second-shot histograms for all 36 tweezers."""
 
+    ncols = min(10, math.ceil(math.sqrt(n_tweezer)))
+    nrows = math.ceil(n_tweezer / ncols)
+
     fig, axes = plt.subplots(
-        6,
-        6,
-        figsize=(16, 13),
+        nrows,
+        ncols,
+        figsize=(2.5 * ncols, 2.2 * nrows),
         sharex=True,
         sharey=True,
         constrained_layout=True,
+        squeeze=False,
     )
+
+    for ax in axes.flat[n_tweezer:]:
+        ax.set_visible(False)
 
     for tweezer, ax in enumerate(axes.flat, start=1):
 
@@ -228,7 +235,7 @@ def plot_individual_tweezer_histograms(
     )
 
     fig.suptitle(
-        "First and Second Shot - Individual Tweezers",
+        f"First and Second Shot - {n_tweezer} Individual Tweezers",
         fontsize=14,
     )
 
@@ -526,8 +533,40 @@ try:
         raise ValueError("No shots available in lyse.")
 
     paths = df["filepath"]
-    FluoAnalyser = df["FluoAnalyser_tweez"]
+    FluoAnalyser = df["FluoAnalyser_tweez"].copy()
 
+    # Remove extra MultiIndex levels added by Lyse
+    if isinstance(FluoAnalyser.columns, pd.MultiIndex):
+        FluoAnalyser.columns = FluoAnalyser.columns.get_level_values(0)
+
+    print("FluoAnalyser columns:", list(FluoAnalyser.columns[:10]))
+
+
+    # Automatically detect number of tweezers from FluoAnalyser results
+    tweezer_indices = sorted(
+        int(match.group(1))
+        for col in FluoAnalyser.columns
+        if (match := re.fullmatch(r"tw(\d+)_integral", str(col)))
+    )
+
+    if not tweezer_indices:
+        raise ValueError("No tweezer integrals found in FluoAnalyser results.")
+
+    n_tweezer = len(tweezer_indices)
+
+    if tweezer_indices != list(range(1, n_tweezer + 1)):
+        raise ValueError("Tweezer indices are missing or non-consecutive.")
+
+    # Ensure all selected shots have data for the detected array
+    first_columns = [f"tw{i}_integral" for i in tweezer_indices]
+
+    if FluoAnalyser[first_columns].isna().any().any():
+        raise ValueError(
+            "Some shots have missing tweezer integrals. "
+            "Check whether 6x6 and 10x10 data are mixed."
+        )
+
+    print(f"Automatically detected {n_tweezer} tweezers")
     one_level_up = os.path.dirname(str(paths.iloc[-1]))
     two_levels_up = os.path.dirname(one_level_up)
 
@@ -580,9 +619,10 @@ try:
         FluoAnalyser[first_columns].to_numpy()
     )
     first_background = finite_values(
-        FluoAnalyser["background_integral"].to_numpy()
+        FluoAnalyser[
+            [f"bg{i}_integral" for i in range(1, n_tweezer + 1)]
+        ].to_numpy()
     )
-
     images = [
         (
             "First Shot",
@@ -603,7 +643,9 @@ try:
             FluoAnalyser[second_columns].to_numpy()
         )
         second_background = finite_values(
-            FluoAnalyser["background_integral_2nd"].to_numpy()
+            FluoAnalyser[
+                [f"bg{i}_integral_2nd" for i in range(1, n_tweezer + 1)]
+            ].to_numpy()
         )
         # ============================================================
         # SURVIVAL PROBABILITY
@@ -664,7 +706,9 @@ try:
             FluoAnalyser[third_columns].to_numpy()
         )
         third_background = finite_values(
-            FluoAnalyser["background_integral_3rd"].to_numpy()
+            FluoAnalyser[
+                [f"bg{i}_integral_3rd" for i in range(1, n_tweezer + 1)]
+            ].to_numpy()
         )
         # ============================================================
         # SURVIVAL PROBABILITY
@@ -705,7 +749,7 @@ try:
             total_atoms_second += np.sum(atom_second)
             total_survived += np.sum( atom_second & atom_third)
 
-        if total_atoms_first > 0:
+        if total_atoms_second > 0:
             survival_probability23 = total_survived / total_atoms_second
         else:
             survival_probability23 = np.nan
@@ -752,7 +796,53 @@ try:
     csv_rows = []
 
     for ax, (        label,        photons,        background,        threshold,        upper_threshold,   ) in zip(axes, images):
+        atoms_zero = photons[photons <= threshold]
+        print(f"\n========== {label} ==========")
 
+        # print("BACKGROUND:")
+        # print("Number of values:", len(background))
+        # print("Unique values:", len(np.unique(background)))
+        # print("Min:", np.min(background))
+        # print("Max:", np.max(background))
+        # print("Mean:", np.mean(background))
+        # print("Std:", np.std(background))
+        # print("First 20 values:", background[:20])
+
+        # print("\nATOMS 0:")
+        # print("Number of values:", len(atoms_zero))
+        # print("Unique values:", len(np.unique(atoms_zero)))
+        # print("Min:", np.min(atoms_zero))
+        # print("Max:", np.max(atoms_zero))
+        # print("Mean:", np.mean(atoms_zero))
+        # print("Std:", np.std(atoms_zero))
+        # print(f"\n{label}")
+        # print(f"BG:      N={len(background)}, mean={background.mean():.2f}, std={background.std():.2f}")
+        # print(f"Atoms 0: N={len(atoms_zero)}, mean={atoms_zero.mean():.2f}, std={atoms_zero.std():.2f}")
+
+        # # Diagnostic comparison in a separate figure
+        # fig_compare, ax_compare = plt.subplots(figsize=(8, 5))
+
+        # if background.size and atoms_zero.size:
+        #     comparison_bins = np.linspace(
+        #         min(background.min(), atoms_zero.min()),
+        #         max(background.max(), atoms_zero.max()),
+        #         60
+        #     )
+
+        #     ax_compare.hist(
+        #         [background, atoms_zero],
+        #         bins=comparison_bins,
+        #         density=True,
+        #         histtype="step",
+        #         linewidth=2,
+        #         color=["b", "r"],
+        #         label=["BG", "Atoms 0"],
+        #     )
+
+        # ax_compare.set_title(f"{label}: BG vs Atoms 0")
+        # ax_compare.set_xlabel("photons")
+        # ax_compare.set_ylabel("probability density")
+        # ax_compare.legend()
         # Your original histogram style: solid blue and red bars.
         counts, _, _ = ax.hist(
             [background, photons],
@@ -895,7 +985,7 @@ try:
             tweezer_histogram_figure.savefig(
                 os.path.join(
                     two_levels_up,
-                    list_name + "_36_tweezer_histograms.png",
+                    list_name + f"_{n_tweezer}_tweezer_histograms.png",
                 ),
                 dpi=200,
             )

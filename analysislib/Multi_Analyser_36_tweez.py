@@ -22,7 +22,23 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
-
+plt.rcParams.update({
+    "font.family": "DejaVu Sans",
+    "font.size": 11,
+    "axes.labelsize": 12,
+    "axes.titlesize": 13,
+    "axes.titleweight": "normal",
+    "axes.linewidth": 0.8,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.axisbelow": True,
+    "xtick.direction": "out",
+    "ytick.direction": "out",
+    "legend.frameon": False,
+    "figure.facecolor": "white",
+    "axes.facecolor": "white",
+    "figure.dpi": 120,
+})
 
 # =============================================================================
 # CONFIGURATION
@@ -64,7 +80,7 @@ import seaborn as sns
 # 1. TWEEZER ARRAY CONFIGURATION
 # =============================================================================
 
-N_TWEEZERS = 36
+N_TWEEZERS = 100
 One_D = True
 # Which tweezers to include in individual survival plots.
 # Numbering is 1-based: TW 1 to TW 36.
@@ -72,8 +88,8 @@ TWEEZERS_TO_PLOT = list(range(1, N_TWEEZERS + 1))
 TWEEZERS_TO_PLOT = list(range(4, 21))  # Includes TW 20
 PLOT_SURVIVAL_PER_TWEEZER = True
 # Examples:
-TWEEZERS_TO_PLOT = [15,]
-# TWEEZERS_TO_PLOT = [1, 2, 3, 4, 5, 6]
+TWEEZERS_TO_PLOT = [12,13]
+TWEEZERS_TO_PLOT = [11, 12, 13, 14, 15, 16]
 # TWEEZERS_TO_PLOT = [33]
 
 # =============================================================================
@@ -92,7 +108,7 @@ PLOT_INDIVIDUAL_TWEEZERS = False
 PLOT_ALL_TWEEZERS = False
 
 # Survival probability versus the selected normal scan parameter.
-PLOT_SURV_PROB_SCAN = True
+PLOT_SURV_PROB_SCAN = False
 
 # Survival versus hold time between images 1 and 2.
 PLOT_SURV_PROB = False
@@ -118,7 +134,6 @@ PLOT_SURV_PROB = False
 #   PLOT_SURVIVAL_PER_TWEEZER is also used by MJ1,
 #   release-and-recapture, and hold-survival analysis.
 # =============================================================================
-PLOT_SURVIVAL_PER_TWEEZER = True
 FIT_MJ0_LOSS_GAUSSIAN = False
 
 # Display fitted widths in a 6x6 heatmap.
@@ -154,8 +169,8 @@ sigma_array = np.full(N_TWEEZERS, np.nan)
 # =============================================================================
 
 # Individual MJ1 survival spectroscopy X-axis
-MJ1_SCAN_NAME = "MJ1_Recap_Release_duration"
-MJ1_X_LABEL = "MJ1 Recap Release duration (us)"
+MJ1_SCAN_NAME = "SisyphusMJ1_Freq"
+MJ1_X_LABEL = "SisyphusMJ1_Freq (MHz)"
 MJ1_X_SCALE = 1.0
 
 # Alternative frequency scan:
@@ -251,37 +266,37 @@ TWEEZERS_4X4_TO_PLOT = list(range(1, 17))
 # The indices below are the ACTUAL Python list indices.
 # =============================================================================
 
-One_D = True
+One_D = False
 PLOT_GENERAL_SCANS = True
 SCAN_NAMES = [
-    "LAC_Frq",                     # 0
-    "LAC_Pow",                     # 1
-    "Parametric_Mod_Freq",             # 2
-    "SisyphusImg_Pow",             # 3
-    "ImagingFluo_SetPoint",        # 4
-    "QuantizAxis_Y_Coils_Current",# 5
-    "MJ1_Recap_Release_duration",  # 6
-    "SisyphusImg_Frq_2",           # 7
-    "FluoImaging_duration",        # 8
+    "SisyphusImg_Frq",                     # 0
+    "SisyphusImg_Pow",                     # 1
+    # "Parametric_Mod_Freq",             # 2
+    # "SisyphusImg_Pow",             # 3
+    # "ImagingFluo_SetPoint",        # 4
+    # "QuantizAxis_Y_Coils_Current",# 5
+    # "MJ1_Recap_Release_duration",  # 6
+    # "SisyphusImg_Frq_2",           # 7
+    # "FluoImaging_duration",        # 8
 ]
 
 SCAN_UNITS = [
     "MHz",  # LAC_Frq
-    "dB",   # LAC_Pow
-    "kHz",  # Parametric_Mod_Freq
-    "dB",   # SisyphusImg_Pow
-    "MHz",  # ImagingFluo_SetPoint (verify actual units)
-    "V",    # QuantizAxis_Y_Coils_Current
-    "us",   # MJ1_Recap_Release_duration
-    "MHz",  # SisyphusImg_Frq_2
-    "ms",   # FluoImaging_duration
+    "dBm",   # LAC_Pow
+#     "kHz",  # Parametric_Mod_Freq
+#     "dB",   # SisyphusImg_Pow
+#     "MHz",  # ImagingFluo_SetPoint (verify actual units)
+#     "V",    # QuantizAxis_Y_Coils_Current
+#     "us",   # MJ1_Recap_Release_duration
+#     "MHz",  # SisyphusImg_Frq_2
+#     "ms",   # FluoImaging_duration
 ]
 
 # Choose which parameter(s) to plot.
 if One_D:
-    PLOT_AXES = (2,)      # SisyphusImg_Frq
+    PLOT_AXES = (0,)      # SisyphusImg_Frq
 else:
-    PLOT_AXES = (2, 3)    # SisyphusImg_Frq vs SisyphusImg_Pow
+    PLOT_AXES = (0, 1)    # SisyphusImg_Frq vs SisyphusImg_Pow
 
 
 # =============================================================================
@@ -1532,7 +1547,7 @@ def plot_survival_per_tweezer(
     )
 
     if not enabled[-1]:
-        plt.close(figure_name)
+        plt.close(107)
         return None
 
     x_values = (
@@ -1543,7 +1558,7 @@ def plot_survival_per_tweezer(
     # Group identical scan values, suppressing tiny float differences.
     x_values = np.round(x_values, 6)
 
-    fig = plt.figure(figure_name, figsize=(10, 6))
+    fig = plt.figure(107, figsize=(10, 6))
     fig.clear()
 
     ax = fig.add_subplot(111)
@@ -2132,7 +2147,7 @@ def plot_individual_tweezers(results, dataset_label):
     unit = SCAN_UNITS[PLOT_AXES[0]]
 
     fig, axes = plt.subplots(
-        6, 6,
+        np.sqrt(N_TWEEZERS), np.sqrt(N_TWEEZERS),
         figsize=(18, 16),
         constrained_layout=True,
     )
@@ -2315,7 +2330,7 @@ def plot_mj1_multiple_curves(
 ):
     figure_name = "MJ1 cooling spectroscopy"
 
-    x_name = "MJ1_Recap_Release_duration"
+    x_name = "SisyphusMJ1_Freq"
     duration_name = "MJ1_Spectroscopy_duration"
 
     required_globals = [
@@ -2344,7 +2359,7 @@ def plot_mj1_multiple_curves(
     ) != 0
 
     if not enabled[-1]:
-        plt.close(figure_name)
+        plt.close(106)
         return None
 
     # Parametro sull'asse X
@@ -2415,7 +2430,7 @@ def plot_mj1_multiple_curves(
     )
 
     # Grafico con una curva per ogni durata
-    fig = plt.figure(figure_name, figsize=(10, 6))
+    fig = plt.figure(106, figsize=(10, 6))
     fig.clear()
     ax = fig.add_subplot(111)
 
@@ -2441,7 +2456,7 @@ def plot_mj1_multiple_curves(
             label=f"{duration:g} ms",
         )
 
-    ax.set_xlabel("MJ1 Recap Release duration (us)")
+    ax.set_xlabel("SisyphusMJ1_Freq (MHz)")
     ax.set_ylabel(
         r"$P(\mathrm{image\ 3\ occupied}\mid"
         r"\mathrm{image\ 2\ occupied})$"
@@ -3132,7 +3147,7 @@ def plot_survival_vs_scan(df, analyser, dataset_label):
     n_initial = np.zeros(len(df))
     n_survived = np.zeros(len(df))
 
-    for tweezer in TWEEZERS_TO_PLOT:
+    for tweezer in range(1, N_TWEEZERS + 1):
 
         col1 = f"tw{tweezer}_occupied"
         col2 = f"tw{tweezer}_occupied_2nd"
@@ -3201,7 +3216,7 @@ def plot_survival_vs_scan(df, analyser, dataset_label):
         parameter = parameters[0]
         unit = units[0]
 
-        fig = plt.figure(100, figsize=(10, 8))
+        fig = plt.figure(100, figsize=(8, 5))
         fig.clear()
         ax = fig.add_subplot(111)
 
@@ -3212,14 +3227,31 @@ def plot_survival_vs_scan(df, analyser, dataset_label):
             grouped["survival"],
             yerr=grouped["sem"],
             fmt="o-",
-            capsize=4,
-            markersize=6,
+            color="#0072B2",
+            markersize=4,
+            linewidth=1.2,
+            elinewidth=0.9,
+            capsize=2.5,
+            capthick=0.9,
         )
 
-        ax.set_xlabel(f"{parameter} ({unit})")
+        pretty_labels = {
+            "Parametric_Mod_Freq": "Modulation frequency",
+            "SisyphusMJ0_Freq": r"$m_J=0$ probe frequency",
+            "SisyphusImg_Frq_2": "Cooling frequency",
+        }
+
+        label = pretty_labels.get(parameter, parameter.replace("_", " "))
+        ax.set_xlabel(f"{label} ({unit})" if unit else label)
         ax.set_ylabel("Conditional survival probability")
-        ax.set_ylim(-0.05, 1.05)
-        ax.grid(alpha=0.25)
+
+        ax.set_ylim(-0.03, 1.03)
+        ax.set_yticks(np.arange(0, 1.01, 0.2))
+        ax.margins(x=0.025)
+
+        # A light horizontal grid keeps the data prominent.
+        ax.grid(False)
+        ax.grid(axis="y", color="0.90", linewidth=0.7)
 
     # =========================================================
     # 2D SCAN
@@ -3360,7 +3392,7 @@ def main():
                 ) == 1
             )
 
-            eep = (~rearr_enabled) | valid
+            keep = (~rearr_enabled) | valid
 
             n_before = len(df)
             df = df.loc[keep].copy()
@@ -3797,7 +3829,7 @@ def main():
             figures.append(
                 ("survival_vs_scan", survival_scan_figure)
             )
-    if PLOT_SURV_PROB_SCAN and PLOT_SURVIVAL_PER_TWEEZER:
+    if PLOT_SURVIVAL_PER_TWEEZER:
         individual_survival = plot_individual_survival_vs_scan(
             df, analyser, dataset_label
         )

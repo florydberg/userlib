@@ -1306,7 +1306,7 @@ class MOGLabs_QRF_Worker(Worker):
             self.dev.cmd(command)
         elif type == 'amp':
             if self.device_name == "QRF_Blue" and channel == 2:
-                value = 20.0
+                value = 15.0
 
             self.dev.cmd('POW,%d,%f dBm' % (channel + 1, value))
         elif type == 'phase':
@@ -1594,7 +1594,7 @@ class MOGLabs_QRF_Worker(Worker):
                     power = 1e-2 * static_data[-1]['amp']
 
                     if self.device_name == "QRF_Blue" and channel == 2:
-                        power = 20.0
+                        power = 15.0
 
                     self.dev.cmd(f"POW,{channel+1},{power}")
                     self.dev.cmd(f"PID, SETPOINT, {channel + 1}, {static_data[-1]['pid_setpoint']/1000}")
@@ -2041,8 +2041,8 @@ class MOGLabs_QRF_Worker(Worker):
 
         # Imaging-specific power and gain.
         if self.device_name == "QRF_Blue":
-            self.dev.cmd(f"POW,{rf_channel},20")
-            self.dev.cmd(f"GAIN,{rf_channel},AMPL,34")
+            self.dev.cmd(f"POW,{rf_channel},15")
+            self.dev.cmd(f"GAIN,{rf_channel},AMPL,40")
 
         # Enable AM and the RF output.
         self.dev.cmd(f"MOD,{rf_channel},AMPL,ON")

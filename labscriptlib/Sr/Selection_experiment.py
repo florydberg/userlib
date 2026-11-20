@@ -6,6 +6,7 @@ import_or_reload('labscriptlib.Sr.SUB_ROUTINES') #                              
 from labscriptlib.Sr.SUB_ROUTINES import GLOBALS #                                  |
 from labscriptlib.Sr.SUB_ROUTINES import * #                                        |
 #\______________________________ GENERAL LIBRARIES ________________________________/#
+import math
 
 if True: ## Selects ##
     shieldSingle = GLOBALS['ShieldSingle']
@@ -72,7 +73,46 @@ if True: ## Selects ##
             Orca_Camera.camera_attributes['SUBARRAY VPOS'] = 230*4 - 120
 
             Orca_Camera.camera_attributes['SUBARRAY MODE'] = 2
-            
+
+##################### 
+# These lines below are for safety, to avoid setting the Sisyphus, Imaging, or Tweezer setpoints to invalid values.
+SISYPHUS_SETPOINT_V = float(GLOBALS["Sisyphus_SetPoint"])
+
+# Safety for Sisyphus: invalid setpoints default to 0 V.
+if not math.isfinite(SISYPHUS_SETPOINT_V) or not 0.0 <= SISYPHUS_SETPOINT_V <= 0.85:
+    print(
+        f"WARNING: Sisyphus setpoint {SISYPHUS_SETPOINT_V} V "
+        "is outside the allowed range [0, 0.85] V. Setting to 0 V."
+    )
+    SISYPHUS_SETPOINT_V = 0.0
+
+# Fixed Sisyphus QRF RF power — never controlled by Runmanager.
+SISYPHUS_QRF_POWER_DBM = 4.0
+def safe_setpoint(value, name, max_voltage=1.0):
+    try:
+        voltage = float(value)
+    except (ValueError, TypeError):
+        voltage = float("nan")
+
+    if not math.isfinite(voltage) or not 0.0 <= voltage <= max_voltage:
+        print(
+            f"WARNING: {name} setpoint {value} V is invalid. "
+            "Setting to 0 V."
+        )
+        return 0.0
+
+    return voltage
+
+
+# Imaging PID: allowed range 0–1 V
+IMAGING_SETPOINT_V = safe_setpoint(GLOBALS["ImagingFluo_SetPoint"],"Imaging")
+
+# Tweezer PID: allowed range 0–1 V
+TWEEZER_SETPOINT_V = safe_setpoint(GLOBALS["Tweezer_setpoint"],"Tweezer")
+
+# These lines above are for safety, to avoid setting the Sisyphus, Imaging, or Tweezer setpoints to invalid values.
+#####################
+
 pid_settle_time = 1.2*ms
 pid_hold_before_aom_off = 100*usec
 shutter_time_open = 10*ms
@@ -108,9 +148,10 @@ PID_Tweez_HOLD_TTL(t, False)  # Normal feedback before loading/imaging.
 t += GLOBALS['stop_buffering_time']
 t+=dt
 TABLE_MODE_ON('RedMOT', t)
-t+=dt
+t += dt
 TABLE_MODE_ON('Sisyphus', t)
-t+=dt
+Setpoint_Sisyphus.constant(t,SISYPHUS_SETPOINT_V)
+t += dt
 set_MOGLABS_ready(t)
 t+=dt
 t=set_CompCoils(t, "ON")
@@ -896,14 +937,15 @@ for i in range(0,GLOBALS['n_loop']):
 
             # True: both LUT corrections, calibrated for 5–200 kHz.
             # False: direct frequency and amplitude from Runmanager.
-            USE_VVA_LUT = False
+            USE_VVA_LUT = True
 
             frequency = float(GLOBALS["Parametric_Mod_Freq"])  # Already Hz
             carrier = float(GLOBALS["Parametric_Carrier_Amp"])  # DC offset
             requested_amp = float(GLOBALS["Parametric_Mod_Amp"])
+            heating_duration = float(GLOBALS["Parametric_Mod_Duration"])
 
             if not all(np.isfinite(x) for x in (
-                frequency, carrier, requested_amp
+                frequency, carrier, requested_amp, heating_duration
             )):
                 raise ValueError("VVA settings must be finite.")
 
@@ -915,109 +957,96 @@ for i in range(0,GLOBALS['n_loop']):
 
             if requested_amp < 0:
                 raise ValueError("Modulation amplitude must be nonnegative.")
-
             if USE_VVA_LUT:
-
-                # In LUT mode, requested_amp is the reference amplitude
-                # at 200 kHz. This does not guarantee equal optical depth.
+        
                 if not np.isclose(carrier, 0.9, rtol=0, atol=1e-9):
                     raise ValueError("This LUT requires DC offset 0.9.")
 
+                # requested_amp is now the reference amplitude at 300 kHz.
                 if not 0 <= requested_amp <= 0.1:
                     raise ValueError(
                         "LUT reference amplitude must be between 0 and 0.1."
                     )
 
-                if not 5e3 <= frequency <= 200e3:
+                if not 5e3 <= frequency <= 300e3:
                     raise ValueError(
-                        "VVA LUT covers 5–200 kHz. "
+                        "VVA LUT covers 5–300 kHz. "
                         "Set USE_VVA_LUT = False for direct operation."
                     )
 
-                # First-pass calibration.
-                lut_frequency_hz = 1000 * np.array([
-                    1, 5, 20, 30, 40, 50,
-                    80, 100, 120, 150, 180, 200
+                lut_frequency_hz = 1000 * np.array(
+                    list(range(5, 201, 5)) + [300],
+                    dtype=float,
+                )
+
+                # Estimated sine amplitudes targeting -38.75 dBm
+                # at requested_amp = 0.1 and DC offset = 0.9.
+                #
+                # 5–200 kHz: previous two-pass LUT scaled by 0.45185594.
+                # 300 kHz: measured reference, amplitude = 0.1.
+                # Between 200 and 300 kHz: interpolation estimate.
+                #
+                # Retains -33.52 dBm at 20 kHz from your current code.
+                lut_amplitude = np.array([
+                    0.01445440,  #   5 kHz
+                    0.01022508,  #  10
+                    0.00887837,  #  15
+                    0.00831764,  #  20
+                    0.00821297,  #  25
+                    0.00822243,  #  30
+                    0.00833201,  #  35
+                    0.00859014,  #  40
+                    0.00884606,  #  45
+                    0.00917276,  #  50
+                    0.00951882,  #  55
+                    0.01001536,  #  60
+                    0.01039322,  #  65
+                    0.01101117,  #  70
+                    0.01159890,  #  75
+                    0.01209205,  #  80
+                    0.01279013,  #  85
+                    0.01357532,  #  90
+                    0.01434250,  #  95
+                    0.01508343,  # 100
+                    0.01590834,  # 105
+                    0.01701179,  # 110
+                   0.5*0.01785973,  # 115
+                    0.5*0.01894524,  # 120
+                    0.5*0.02000246,  # 125
+                    0.5*0.02109438,  # 130
+                    0.5*0.02219474,  # 135
+                    0.5*0.02354146,  # 140
+                    0.5*0.02482657,  # 145
+                    0.5*0.02621199,  # 150
+                    0.5*0.02754229,  # 155
+                    0.5*0.02914070,  # 160
+                    0.5*0.03097419,  # 165
+                    0.5*0.03269640,  # 170
+                    0.5*0.03479365,  # 175
+                    0.5*0.03741106,  # 180
+                    0.5*0.03889332,  # 185
+                   0.5* 0.04085545,  # 190
+                    0.5*0.04346353,  # 195
+                    0.5*0.04518559,  # 200
+                    0.5*0.10000000,  # 300
                 ], dtype=float)
 
-                lut_sideband_dbm = np.array([
-                    -39.75, -36.38, -31.11, -31.41, -31.58, -32.23,
-                    -35.00, -37.07, -38.52, -42.13, -45.49, -47.48
-                ], dtype=float)
-
-                response_dbm = np.interp(
+                # Interpolate amplitude logarithmically.
+                amplitude_at_reference = 10 ** np.interp(
                     frequency,
                     lut_frequency_hz,
-                    lut_sideband_dbm,
+                    np.log10(lut_amplitude),
                 )
 
-                first_correction = 10 ** ((-47.48 - response_dbm) / 20)
+                depth = amplitude_at_reference * (requested_amp / 0.1)
 
-                # Second-pass calibration, measured after the first LUT.
-                residual_frequency_hz = (
-                    1000 * np.arange(5, 201, 5, dtype=float)
-                )
-
-                residual_sideband_dbm = np.array([
-                    -33.05,  #   5 kHz
-                    -31.80,  #  10
-                    -32.33,  #  15
-                    -33.52,  #  20
-                    -33.26,  #  25
-                    -33.12,  #  30
-                    -33.15,  #  35
-                    -33.33,  #  40
-                    -33.26,  #  45
-                    -33.25,  #  50
-                    -33.11,  #  55
-                    -33.09,  #  60
-                    -32.95,  #  65
-                    -32.99,  #  70
-                    -32.98,  #  75
-                    -32.88,  #  80
-                    -32.85,  #  85
-                    -32.85,  #  90
-                    -32.81,  #  95
-                    -32.73,  # 100
-                    -32.83,  # 105
-                    -33.05,  # 110
-                    -33.11,  # 115
-                    -33.26,  # 120
-                    -33.13,  # 125
-                    -32.99,  # 130
-                    -32.83,  # 135
-                    -32.74,  # 140
-                    -32.60,  # 145
-                    -32.47,  # 150
-                    -32.34,  # 155
-                    -32.27,  # 160
-                    -32.24,  # 165
-                    -32.15,  # 170
-                    -32.13,  # 175
-                    -32.20,  # 180
-                    -32.04,  # 185
-                    -31.97,  # 190
-                    -32.01,  # 195
-                    -31.85,  # 200
-                ], dtype=float)
-
-                residual_dbm = np.interp(
-                    frequency,
-                    residual_frequency_hz,
-                    residual_sideband_dbm,
-                )
-
-                second_correction = 10 ** ((-31.85 - residual_dbm) / 20)
-
-                depth = (
-                    requested_amp
-                    * first_correction
-                    * second_correction
-                )
+                if 200e3 < frequency < 300e3:
+                    print(
+                        "VVA: using estimated interpolation between "
+                        "200 and 300 kHz; remeasure to refine calibration."
+                    )
 
             else:
-
-                # Direct mode: no LUT correction or LUT frequency restriction.
                 depth = requested_amp
 
             # Applies in both modes.
@@ -1037,7 +1066,6 @@ for i in range(0,GLOBALS['n_loop']):
                 f"actual sine amplitude={depth:.6f}"
             )
 
-            heating_duration = 1000 * ms
             relock_time = 1 * ms
 
             if not (
@@ -1071,7 +1099,14 @@ for i in range(0,GLOBALS['n_loop']):
             PID_Tweez_HOLD_TTL(cursor, True)
 
             # Allow HOLD to engage before starting modulation.
-            cursor += 100 * us
+            cursor += 100*us
+
+            # Trigger 1: reference; trigger 2: candidate.
+            for _ in range(1):
+                SLM_trigger.go_high(cursor)
+                cursor += 100*us
+                SLM_trigger.go_low(cursor)
+                cursor += 10*ms
 
             actual_heating_duration = vva_segment(
                 cursor,
@@ -1098,7 +1133,12 @@ for i in range(0,GLOBALS['n_loop']):
 
             # Allow the AWG to return to its DC baseline
             # before restoring PID feedback.
-            feedback_resume = heating_end + 100*us
+            # Trigger 3: restore reference after modulation stops.
+            restore_time = heating_end + 100*us
+            SLM_trigger.go_high(restore_time)
+            SLM_trigger.go_low(restore_time + 100*us)
+
+            feedback_resume = restore_time + 100*us + 10*ms
             PID_Tweez_HOLD_TTL(feedback_resume, False)
 
             ready = feedback_resume + relock_time
