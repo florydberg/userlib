@@ -26,21 +26,37 @@ from lyse import Run, data, path
 # DX = 9
 # DY = 9
 # 10x10
-NROWS = 10
-NCOLS = 10
+# ============================================================
+# TWEEZER GRID
+# ============================================================
 
-X0 = 112
-Y0 = 100
+NROWS = 12
+NCOLS = 12
+
+X0 = 103
+Y0 = 91
+
 DX = 9
 DY = 9
 
-# Preserves the original slice: centre-Tray+1 : centre+Tray.
-# Tray=3 therefore gives a 5 x 5 integration region.
 TRAY = 3
-# TRAY = 2
-# Background ROI grid
-BG_GAP = 5  # pixels between the BG and tweezer ROI edges
+
+
+# ============================================================
+# BACKGROUND GRID — INDEPENDENT CONFIGURATION
+# ============================================================
+
+BG_NROWS = 10
+BG_NCOLS = 10
+
+BG_X0 = 10     # First background ROI x-coordinate
+BG_Y0 = 10     # First background ROI y-coordinate
+
+BG_DX = 9      # Background ROI horizontal spacing
+BG_DY = 9      # Background ROI vertical spacing
+
 BG_COLOR = "blue"
+
 
 EFFECTIVE_PIXEL_SIZE_UM = 1.127
 
@@ -50,9 +66,9 @@ PLOT_RAW_IMAGE = False
 PLOT_BACKGROUND_MASK = False
 SAVE_PLOT = False
 SAVE_SCRIPT = True
-ATOM_THRESHOLD_FIRST = 400.0
-ATOM_THRESHOLD_SECOND = 400.0
-ATOM_THRESHOLD_THIRD = 400.0
+ATOM_THRESHOLD_FIRST = 200.0
+ATOM_THRESHOLD_SECOND = 200.0
+ATOM_THRESHOLD_THIRD = 200.0
 
 # One common intensity scale for every panel.
 VMIN = 0
@@ -658,36 +674,138 @@ def plot_results(images, roi_sets, labels, centers, bg_centers):
     return fig
 
 
+def save_roi_integral_summary(save_result, integrals, suffix=""):
+    """Save one scalar sum and mean per image for Lyse's shot table.
+
+    Values are background-subtracted ROI integrals in camera-count units.
+    The mean is the per-shot constituent of the multi-shot 2D heatmap.
+    """
+    values = np.asarray(integrals, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    if values.size:
+        total = float(np.sum(values))
+        mean = float(np.mean(values))
+    else:
+        total = float("nan")
+        mean = float("nan")
+
+    save_result(f"total_roi_integral{suffix}", total)
+    save_result(f"mean_roi_integral{suffix}", mean)
+
+
+# ============================================================
+# FAST HDF5 RESULT WRITES ON REANALYSIS
+# ============================================================
+def make_fast_result_writer(shot):
+    """Preserve every existing Lyse scalar result and its column name.
+
+    When a shot is marked "Not done", most result attributes already exist.
+    h5py's attrs[name] = value deletes/recreates them; with hundreds of
+    attributes this can be extremely slow and can enlarge the HDF5 file.
+    attrs.modify() changes an existing attribute in place instead.
+
+    New results and incompatible attribute types still use Lyse's normal
+    save_result() API. All Lyse GUI updates are preserved for modified values.
+    """
+    group_name = shot.group
+    if group_name is None:
+        raise RuntimeError("Lyse Run has no default results group")
+
+    group = shot.h5_file["results"][group_name]
+    attrs = group.attrs
+
+    # Lyse's save_result normally updates the live dataframe as well as HDF5.
+    # Mirror that update for in-place modifications. If this Lyse version
+    # lacks the internal update interface, fall back to the normal API.
+    try:
+        from lyse.utils import worker as lyse_worker
+        from labscript_utils.properties import get_attribute
+    except ImportError:
+        lyse_worker = None
+
+    if lyse_worker is None or not hasattr(lyse_worker, "_updated_data"):
+        return shot.save_result
+
+    if getattr(lyse_worker, "spinning_top", False):
+        row_updates = lyse_worker._updated_data.setdefault(shot.h5_path, {})
+    else:
+        row_updates = None
+
+    write_counts = {"modified": 0, "saved": 0}
+
+    def save_result(name, value):
+        if name in attrs:
+            try:
+                attrs.modify(name, value)
+            except (TypeError, ValueError, KeyError, RuntimeError):
+                # Handles result type changes safely, as Lyse normally does.
+                shot.save_result(name, value)
+                write_counts["saved"] += 1
+            else:
+                write_counts["modified"] += 1
+                if row_updates is not None:
+                    row_updates[(group_name, name)] = get_attribute(group, name)
+        else:
+            shot.save_result(name, value)
+            write_counts["saved"] += 1
+
+    save_result.write_counts = write_counts
+    return save_result
+
+
 # ============================================================
 # ANALYSIS
 # ============================================================
 
 start = time.perf_counter()
+# ============================================================
+# TWEEZER ROI CENTERS
+# ============================================================
 
 centers = np.array(
     [
-        (X0 + column * DX, Y0 + row * DY)
+        (
+            X0 + column * DX,
+            Y0 + row * DY
+        )
         for row in range(NROWS)
         for column in range(NCOLS)
     ],
     dtype=int,
 )
-# Background grid: same dimensions and spacing as tweezers
-roi_width = 2 * TRAY - 1
 
-bg_x0 = X0 - (NCOLS - 1) * DX - roi_width - BG_GAP
+
+# ============================================================
+# BACKGROUND ROI CENTERS
+# ============================================================
 
 bg_centers = np.array(
     [
-        (bg_x0 + column * DX, Y0 + row * DY)
-        for row in range(NROWS)
-        for column in range(NCOLS)
+        (
+            BG_X0 + column * BG_DX,
+            BG_Y0 + row * BG_DY
+        )
+        for row in range(BG_NROWS)
+        for column in range(BG_NCOLS)
     ],
     dtype=int,
 )
 
-print(f"Background grid: {NROWS}x{NCOLS}")
-print(f"BG X range: {bg_centers[:, 0].min()} to {bg_centers[:, 0].max()}")
+print(f"Tweezer grid: {NROWS}x{NCOLS}")
+print(f"Background grid: {BG_NROWS}x{BG_NCOLS}")
+
+print(
+    f"Background X: {bg_centers[:, 0].min()} "
+    f"to {bg_centers[:, 0].max()}"
+)
+
+print(
+    f"Background Y: {bg_centers[:, 1].min()} "
+    f"to {bg_centers[:, 1].max()}"
+)
+
+# print(f"Background grid: {BG_NROWS}x{BG_NCOLS}")
+# print(f"BG X range: {bg_centers[:, 0].min()} to {bg_centers[:, 0].max()}")
 # Read shot metadata once.
 metadata = data(path)
 n_loop = int(metadata["n_loop"])
@@ -701,6 +819,7 @@ labels = []
 
 with Run(path).open("r+") as shot:
     h5_open_time = time.perf_counter()
+    save_result = make_fast_result_writer(shot)
 
     first_image = load_image(shot, "TweezFluo", n_loop)
 
@@ -723,7 +842,7 @@ with Run(path).open("r+") as shot:
 
 
     # Save the actual background level separately.
-    shot.save_result("background_mean", first_background)
+    save_result("background_mean", first_background)
 
     # Preserve the original first-image full-frame crop.
     if camera_roi == "full":
@@ -763,15 +882,16 @@ with Run(path).open("r+") as shot:
     )
 
     for index, integral in enumerate(background_integrals_first, start=1):
-        shot.save_result(f"bg{index}_integral", float(integral))
+        save_result(f"bg{index}_integral", float(integral))
 
     # Keep legacy result for compatibility
-    shot.save_result(
+    save_result(
         "background_integral",
         float(np.mean(background_integrals_first))
     )
     first_rois = extract_rois(first_corrected, centers)
     first_integrals = first_rois.sum(axis=(1, 2))
+    save_roi_integral_summary(save_result, first_integrals)
     # ------------------------------------------------------------
     # Binary occupation vector for image 1
     # 1 = atom present
@@ -803,8 +923,8 @@ with Run(path).open("r+") as shot:
         rearrangement_valid = True
 
     # Save results for Multi_Analyser_36_tweez.py
-    shot.save_result("n_atoms_first", n_atoms_first)
-    shot.save_result("rearrangement_valid", int(rearrangement_valid))
+    save_result("n_atoms_first", n_atoms_first)
+    save_result("rearrangement_valid", int(rearrangement_valid))
 
     if rearrangement_enabled:
         print(
@@ -813,13 +933,13 @@ with Run(path).open("r+") as shot:
         )
         # Save individual first-image occupancy
     for index, occupied in enumerate(first_occupancy, start=1):
-        shot.save_result(
+        save_result(
             f"tw{index}_occupied",
             int(occupied)
         )
 
     for index, integral in enumerate(first_integrals, start=1):
-        shot.save_result(f"tw{index}_integral", integral)
+        save_result(f"tw{index}_integral", integral)
 
     images.append(first_corrected)
     roi_sets.append(first_rois)
@@ -852,7 +972,7 @@ with Run(path).open("r+") as shot:
             )
 
         second_background = np.mean(second_image[second_mask])
-        shot.save_result("background_mean_2nd", second_background)
+        save_result("background_mean_2nd", second_background)
 
         # Corrected: use the SECOND image for this diagnostic.
         if second_image.shape[0] < 32 or second_image.shape[1] < 32:
@@ -868,14 +988,15 @@ with Run(path).open("r+") as shot:
         )
 
         for index, integral in enumerate(background_integrals_second, start=1):
-            shot.save_result(f"bg{index}_integral_2nd", float(integral))
+            save_result(f"bg{index}_integral_2nd", float(integral))
 
-        shot.save_result(
+        save_result(
             "background_integral_2nd",
             float(np.mean(background_integrals_second))
         )
         second_rois = extract_rois(second_corrected, centers)
         second_integrals = second_rois.sum(axis=(1, 2))
+        save_roi_integral_summary(save_result, second_integrals, "_2nd")
         # ------------------------------------------------------------
         # Binary occupation vector for image 2
         # ------------------------------------------------------------
@@ -885,7 +1006,7 @@ with Run(path).open("r+") as shot:
         ).astype(np.uint8)
 
         # Total occupied sites across all 36 analysis ROIs.
-        shot.save_result(
+        save_result(
             "n_atoms_image2_total",
             int(np.sum(second_occupancy)),
         )
@@ -898,19 +1019,19 @@ with Run(path).open("r+") as shot:
             25, 26, 27, 28,
         ]
 
-        shot.save_result(
+        save_result(
             "n_atoms_image2_4x4",
             int(np.sum(second_occupancy[target_indices])),
         )
 
         for index, occupied in enumerate(second_occupancy, start=1):
-            shot.save_result(
+            save_result(
                 f"tw{index}_occupied_2nd",
                 int(occupied),
             )
 
         for index, integral in enumerate(second_integrals, start=1):
-            shot.save_result(f"tw{index}_integral_2nd", integral)
+            save_result(f"tw{index}_integral_2nd", integral)
         print("Second-shot occupancy:")
         print(second_occupancy)
 
@@ -952,9 +1073,9 @@ with Run(path).open("r+") as shot:
             )
 
         # Save results
-        shot.save_result("mj0_n_initial", int(n_initial))
-        shot.save_result("mj0_n_survived", int(n_survived))
-        shot.save_result(
+        save_result("mj0_n_initial", int(n_initial))
+        save_result("mj0_n_survived", int(n_survived))
+        save_result(
             "mj0_conditional_survival",
             conditional_survival,
         )
@@ -992,7 +1113,7 @@ with Run(path).open("r+") as shot:
             )
 
         third_background = np.mean(third_image[third_mask])
-        shot.save_result("background_mean_3rd", third_background)
+        save_result("background_mean_3rd", third_background)
 
         # Corrected: use the THIRD image for this diagnostic.
         if third_image.shape[0] < 32 or third_image.shape[1] < 32:
@@ -1008,16 +1129,17 @@ with Run(path).open("r+") as shot:
         )
 
         for index, integral in enumerate(background_integrals_third, start=1):
-            shot.save_result(f"bg{index}_integral_3rd", float(integral))
+            save_result(f"bg{index}_integral_3rd", float(integral))
 
         # Keep legacy result for compatibility
-        shot.save_result(
+        save_result(
             "background_integral_3rd",
             float(np.mean(background_integrals_third))
         )
 
         third_rois = extract_rois(third_corrected, centers)
         third_integrals = third_rois.sum(axis=(1, 2))
+        save_roi_integral_summary(save_result, third_integrals, "_3rd")
 
         # ------------------------------------------------------------
         # Binary occupancy vector for Image 3
@@ -1030,13 +1152,13 @@ with Run(path).open("r+") as shot:
         print(third_occupancy)
 
         for index, occupied in enumerate(third_occupancy, start=1):
-            shot.save_result(
+            save_result(
                 f"tw{index}_occupied_3rd",
                 int(occupied),
             )
 
         for index, integral in enumerate(third_integrals, start=1):
-            shot.save_result(f"tw{index}_integral_3rd", integral)
+            save_result(f"tw{index}_integral_3rd", integral)
 
         # ------------------------------------------------------------
         # Release-and-recapture: Image 2 -> Image 3
@@ -1068,9 +1190,9 @@ with Run(path).open("r+") as shot:
                     f"= {conditional_survival:.4f}"
                 )
 
-            shot.save_result("recapture_n_initial", int(n_initial))
-            shot.save_result("recapture_n_survived", int(n_survived))
-            shot.save_result(
+            save_result("recapture_n_initial", int(n_initial))
+            save_result("recapture_n_survived", int(n_survived))
+            save_result(
                 "recapture_conditional_survival",
                 conditional_survival,
             )
@@ -1078,6 +1200,13 @@ with Run(path).open("r+") as shot:
         images.append(third_corrected)
         roi_sets.append(third_rois)
         labels.append("Third image")
+    if hasattr(save_result, "write_counts"):
+        counts = save_result.write_counts
+        print(
+            f"HDF5 RESULTS: {counts['modified']} fast in-place updates, "
+            f"{counts['saved']} normal saves",
+            flush=True,
+        )
     print(
         f"HDF5 OPEN DURATION: "
         f"{time.perf_counter() - h5_open_time:.2f} seconds",

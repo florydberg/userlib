@@ -188,7 +188,7 @@ if mr:
     # Free=QRF_DDS(name='Free', parent_device=QRF_Red, connection='channel 0', #we arent using this. I used the channel for parametric heating -SS
     #         table_mode=False, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 10})
     # Free_trigger=Free_gate
-    Sisyphus=QRF_DDS(name='Sisyphus', parent_device=QRF_Red, connection='channel 3', 
+    Sisyphus=QRF_DDS(name='Sisyphus', parent_device=QRF_Red, connection='channel 0', 
             table_mode=True, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 13})
     Sisyphus_trigger=Sisyphus_gate
 
@@ -441,7 +441,7 @@ if co:
                             connection=7,
                             serial_number='000548',
                             parentless=False,
-                            stop_acquisition_timeout=240.0,
+                            stop_acquisition_timeout=5.0,
                             camera_attributes = {
                                 'TRIGGER GLOBAL EXPOSURE': 2.0,                                
                                 'EXPOSURE TIME':0.25, # 0.0082944, #sec
@@ -605,9 +605,8 @@ if __name__ == '__main__':
         print('Device info:', dev.ask('info'))
 
         dev.cmd('MODE,1,  NSB')
-        dev.cmd('FREQ,1, 80.0')
-        dev.cmd('POW, 1, 25.0')
-
+        dev.cmd('FREQ,1, 71.2')
+        dev.cmd('POW, 1, 7.0')  # Sisyphus now on physical CH1
         dev.cmd('MODE,2,  NSB')
         dev.cmd('FREQ,2, 70.0')
         dev.cmd('POW, 2, 24.0')
@@ -615,9 +614,11 @@ if __name__ == '__main__':
         dev.cmd('MODE,3,  NSB')
         dev.cmd('FREQ,3, 80.0')
         dev.cmd('POW, 3, 29.0')
-
         dev.cmd('MODE,4,  NSB')
         dev.cmd('FREQ,4, 80.0')
-        dev.cmd('POW, 4, 29.1')
+        dev.cmd('POW, 4, 15.0')        
+        # CH4 is no longer the Sisyphus channel. Leave it alone.
+        # CH1 is initialized above at 80 MHz and 7 dBm.
+        # Do not run this standalone block while BLACS has armed a QRF table.
 
     stop(t+dt)

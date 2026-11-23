@@ -76,18 +76,6 @@ if True: ## Selects ##
 
 ##################### 
 # These lines below are for safety, to avoid setting the Sisyphus, Imaging, or Tweezer setpoints to invalid values.
-SISYPHUS_SETPOINT_V = float(GLOBALS["Sisyphus_SetPoint"])
-
-# Safety for Sisyphus: invalid setpoints default to 0 V.
-if not math.isfinite(SISYPHUS_SETPOINT_V) or not 0.0 <= SISYPHUS_SETPOINT_V <= 0.85:
-    print(
-        f"WARNING: Sisyphus setpoint {SISYPHUS_SETPOINT_V} V "
-        "is outside the allowed range [0, 0.85] V. Setting to 0 V."
-    )
-    SISYPHUS_SETPOINT_V = 0.0
-
-# Fixed Sisyphus QRF RF power — never controlled by Runmanager.
-SISYPHUS_QRF_POWER_DBM = 4.0
 def safe_setpoint(value, name, max_voltage=1.0):
     try:
         voltage = float(value)
@@ -102,6 +90,23 @@ def safe_setpoint(value, name, max_voltage=1.0):
         return 0.0
 
     return voltage
+def sisyphus_off_and_zero(off_time):
+    Setpoint_Sisyphus.constant(off_time + dt, 0.0)
+
+    TABLE_MODE_OFF("Sisyphus", off_time)
+# Fixed Sisyphus QRF RF power — never controlled by Runmanager.
+SISYPHUS_QRF_POWER_DBM = 7.0
+
+# Default / fallback Sisyphus PID setpoint.
+#SISYPHUS_SETPOINT_V = safe_setpoint(GLOBALS["Sisyphus_SetPoint"], "Sisyphus", 0.85)
+
+# Stage-specific Sisyphus PID setpoints (0–0.85 V).
+SISYPHUS_LAC_SETPOINT_V = safe_setpoint(GLOBALS["LAC_SetPoint"], "Sisyphus LAC",5.3)
+SISYPHUS_PRECOOL_SETPOINT_V = safe_setpoint(GLOBALS["SisyphusPrecool_SetPoint"], "Sisyphus Precool",5.3)
+SISYPHUS_IMG_SETPOINT_V = safe_setpoint(GLOBALS["SisyphusImg_SetPoint"], "Sisyphus imaging", 5.3)
+SISYPHUS_IMG_2_SETPOINT_V = safe_setpoint(GLOBALS["SisyphusImg_SetPoint_2"], "Sisyphus imaging 2", 5.3)
+SISYPHUS_MJ0_SETPOINT_V = safe_setpoint(GLOBALS["SisyphusMJ0_SetPoint"], "Sisyphus MJ0", 5.3)
+SISYPHUS_MJ1_SETPOINT_V = safe_setpoint(GLOBALS["SisyphusMJ1_SetPoint"], "Sisyphus MJ1", 5.3)
 
 
 # Imaging PID: allowed range 0–1 V
@@ -150,7 +155,7 @@ t+=dt
 TABLE_MODE_ON('RedMOT', t)
 t += dt
 TABLE_MODE_ON('Sisyphus', t)
-Setpoint_Sisyphus.constant(t,SISYPHUS_SETPOINT_V)
+#Setpoint_Sisyphus.constant(t,SISYPHUS_SETPOINT_V)
 t += dt
 set_MOGLABS_ready(t)
 t+=dt
@@ -200,7 +205,7 @@ else:
 
     # Allow the PID to settle, then store its output.
     PID_blue_HOLD_TTL(
-        t + 3*dt + pid_settle_time,
+        t + 4*dt + pid_settle_time,
         True,
     )
 
@@ -434,7 +439,8 @@ for i in range(0,GLOBALS['n_loop']):
                 # Start the continuous red LAC table
                 # ----------------------------------
 
-                red_lac_duration = NEW_TABLE_LINE("Sisyphus", lac_start,( GLOBALS["Red_MOT_Frq_fin"]+ 0.5*GLOBALS["LAC_Frq"] ) / 1e6, GLOBALS["LAC_Pow"], actual_lac_duration )
+                Setpoint_Sisyphus.constant(lac_start, SISYPHUS_LAC_SETPOINT_V)
+                red_lac_duration = NEW_TABLE_LINE("Sisyphus", lac_start + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"]+ 0.5*GLOBALS["LAC_Frq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM, actual_lac_duration)
 
 
                 # --------------------------------------
@@ -468,7 +474,8 @@ for i in range(0,GLOBALS['n_loop']):
                 # NEW_TABLE_LINE lowers Sisyphus_gate at lac_end.
                 # Wait one dt, then trigger the zero-power table entry.
                 t += dt
-                TABLE_MODE_OFF("Sisyphus", t)
+                sisyphus_off_and_zero(t)
+
 
                 # Keep the original post-red timing.
                 t += 2*dt
@@ -476,7 +483,7 @@ for i in range(0,GLOBALS['n_loop']):
 
                 # ----------------
                 # End blue LAC
-                # ----------------
+                # ----------------a
 
                 Shutter_ImagingBlue_TTL(t, True)
                 t += shutter_time_close
@@ -488,6 +495,7 @@ for i in range(0,GLOBALS['n_loop']):
                     t + 2*dt,
                     GLOBALS["ImagingFluo_SetPoint"],
                 )
+                #Setpoint_Sisyphus.constant(t + 3*dt, SISYPHUS_IMG_SETPOINT_V)
                 t += 2*dt + pid_settle_time
                                 # Store the settled imaging output.
                 PID_blue_HOLD_TTL(t, True)
@@ -502,19 +510,12 @@ for i in range(0,GLOBALS['n_loop']):
                 t += shutter_time_open
 
                 # Precooling before imaging.
-                t += NEW_TABLE_LINE(
-                    'Sisyphus',
-                    t,
-                    (
-                        GLOBALS['Red_MOT_Frq_fin']
-                        + 0.5 * GLOBALS['SisyphusPrecool_Frq']
-                    ) / 1e6,
-                    GLOBALS['SisyphusPrecool_Pow'],
-                    50 * ms,
-                )
+                Setpoint_Sisyphus.constant(t, SISYPHUS_PRECOOL_SETPOINT_V)
+                t += NEW_TABLE_LINE('Sisyphus', t + 2*dt, ( GLOBALS['Red_MOT_Frq_fin'] + 0.5 * GLOBALS['SisyphusPrecool_Frq'] ) / 1e6, SISYPHUS_QRF_POWER_DBM, 50 * ms)
 
                 t += 5 * dt
-                TABLE_MODE_OFF('Sisyphus', t)
+                sisyphus_off_and_zero(t)
+
 
                 t += 2 * dt
 
@@ -565,7 +566,8 @@ for i in range(0,GLOBALS['n_loop']):
         t += GLOBALS['TOF']  # wait for time of flight
 
         if GLOBALS['blow_atoms']:
-            t+=NEW_TABLE_LINE('Sisyphus', t, (GLOBALS['Red_MOT_Frq_fin']+0.5*GLOBALS['SisyphusPrecool_Frq'])/1e6, GLOBALS['SisyphusPrecool_Pow'],2*ms)
+            Setpoint_Sisyphus.constant(t, SISYPHUS_PRECOOL_SETPOINT_V)
+            t+=NEW_TABLE_LINE('Sisyphus', t + 2*dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*GLOBALS['SisyphusPrecool_Frq'])/1e6, SISYPHUS_QRF_POWER_DBM, 2*ms)
             TABLE_MODE_OFF('Sisyphus', t+5*dt)
 
         
@@ -605,7 +607,8 @@ for i in range(0,GLOBALS['n_loop']):
 
                 print(f"Start imaging Sisyphus: {t} us")
 
-                NEW_TABLE_LINE('Sisyphus', t, (GLOBALS['Red_MOT_Frq_fin']+0.5*GLOBALS['SisyphusImg_Frq'])/1e6, GLOBALS['SisyphusImg_Pow'], GLOBALS['FluoImaging_duration'] )
+                Setpoint_Sisyphus.constant(t, SISYPHUS_IMG_SETPOINT_V)
+                NEW_TABLE_LINE('Sisyphus', t + 2*dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*GLOBALS['SisyphusImg_Frq'])/1e6, SISYPHUS_QRF_POWER_DBM, GLOBALS['FluoImaging_duration'])
 
                 if not GLOBALS["LAC"]:
                     first_imaging_start = t
@@ -640,7 +643,7 @@ for i in range(0,GLOBALS['n_loop']):
                 while tt-t < GLOBALS['FluoImaging_duration'] - dt/2: #dt/2 added for floating point tolerance
 
                     if GLOBALS['FluoCoolingPulsing']:  #alternating cooling during fluorescence
-                        NEW_TABLE_LINE('Sisyphus', tt+dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*GLOBALS['SisyphusImg_Frq'])/1e6, GLOBALS['SisyphusImg_Pow'])
+                        NEW_TABLE_LINE('Sisyphus', tt+dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*GLOBALS['SisyphusImg_Frq'])/1e6, SISYPHUS_QRF_POWER_DBM)
                         tt+=delta_cooling
                         TABLE_MODE_OFF('Sisyphus', tt) 
                     else:
@@ -785,66 +788,40 @@ for i in range(0,GLOBALS['n_loop']):
 
         if GLOBALS["rearrangement"]:
     
-            post_im1_cooling_enabled = bool(
-                GLOBALS.get("rearr_PostIm1Cooling", False)
-            )
-            post_im1_cooling_duration = GLOBALS.get(
-                "rearr_PostIm1Cooling_duration", 50*ms
-            )
-            post_im1_cooling_frq = GLOBALS.get(
-                "rearr_PostIm1Cooling_Frq", GLOBALS["SisyphusPrecool_Frq"]
-            )
-            post_im1_cooling_pow = GLOBALS.get(
-                "rearr_PostIm1Cooling_Pow", GLOBALS["SisyphusPrecool_Pow"]
-            )
+            post_im1_cooling_enabled = bool(GLOBALS["rearr_PostIm1Cooling"])
+            post_im1_cooling_duration = GLOBALS["rearr_PostIm1Cooling_duration"]
+            post_im1_cooling_frq = GLOBALS["rearr_PostIm1Cooling_Frq"]
+            post_im1_cooling_setpoint = safe_setpoint(GLOBALS["rearr_PostIm1Cooling_SetPoint"], "PostIm1 Sisyphus", 0.85)
 
             if post_im1_cooling_duration <= 0:
-                raise ValueError(
-                    "PostIm1Cooling_duration must be positive"
-                )
+                raise ValueError("PostIm1Cooling_duration must be positive")
 
             if post_im1_cooling_enabled and GLOBALS["MJ0_Spectroscopy"]:
-                raise ValueError(
-                    "Disable MJ0_Spectroscopy when using PostIm1Cooling."
-                )
+                raise ValueError("Disable MJ0_Spectroscopy when using PostIm1Cooling.")
 
-            # Start after Image 1 and the blue PID relock.
+            # Start after Image 1.
             post_im1_cooling_start = first_sisyphus_off + 10*dt
-            post_im1_cooling_end = (
-                post_im1_cooling_start + post_im1_cooling_duration
-            )
+            post_im1_cooling_end = post_im1_cooling_start + post_im1_cooling_duration
 
             if post_im1_cooling_enabled:
-                actual_duration = NEW_TABLE_LINE(
-                    "Sisyphus",
-                    post_im1_cooling_start,
-                    (
-                        GLOBALS["Red_MOT_Frq_fin"]
-                        + 0.5 * post_im1_cooling_frq
-                    ) / 1e6,
-                    post_im1_cooling_pow,
-                    post_im1_cooling_duration,
-                )
+                Setpoint_Sisyphus.constant(post_im1_cooling_start, post_im1_cooling_setpoint)
+                actual_duration = NEW_TABLE_LINE("Sisyphus", post_im1_cooling_start + 5*dt, (GLOBALS["Red_MOT_Frq_fin"] + 0.5*post_im1_cooling_frq)/1e6, SISYPHUS_QRF_POWER_DBM, post_im1_cooling_duration)
+
+                post_im1_cooling_end = post_im1_cooling_start + 5*dt + actual_duration
 
                 if actual_duration > post_im1_cooling_duration + dt:
-                    raise ValueError(
-                        "Post-Im1 cooling exceeded its reserved interval"
-                    )
+                    raise ValueError("Post-Im1 cooling exceeded its reserved interval")
 
-                TABLE_MODE_OFF(
-                    "Sisyphus", post_im1_cooling_end + 2*dt
-                )
+                TABLE_MODE_OFF("Sisyphus", post_im1_cooling_end + 2*dt)
 
-            # Keep the same waiting interval when cooling is disabled.
+            # Reserve the same cooling interval when disabled.
             rearrangement_start = post_im1_cooling_end + 12*dt
 
             rearrangement_duration = 40*ms
             if post_im1_cooling_enabled:
                 rearrangement_duration += 20*ms
 
-            rearrangement_end = (
-                rearrangement_start + rearrangement_duration
-            )
+            rearrangement_end = rearrangement_start + rearrangement_duration
 
             t = max(t, rearrangement_end)
         # mJ = 0 LOSS SPECTROSCOPY
@@ -876,16 +853,8 @@ for i in range(0,GLOBALS['n_loop']):
         # ---------------------------------------------------------
         # Switch Sisyphus beam from normal cooling -> MJ0 parameters
         # ---------------------------------------------------------
-        NEW_TABLE_LINE(
-            "Sisyphus",
-            mj0_start,
-            (
-                GLOBALS["Red_MOT_Frq_fin"]
-                + 0.5 * GLOBALS["SisyphusMJ0_Freq"]
-            ) / 1e6,
-            GLOBALS["SisyphusMJ0_Pow"],
-            mj0_duration,
-        )
+        Setpoint_Sisyphus.constant(mj0_start, SISYPHUS_MJ0_SETPOINT_V)
+        NEW_TABLE_LINE("Sisyphus", mj0_start + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusMJ0_Freq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM, mj0_duration)
 
         mj0_end = mj0_start + mj0_duration
 
@@ -896,15 +865,8 @@ for i in range(0,GLOBALS['n_loop']):
         # ---------------------------------------------------------
         # Restore normal Sisyphus imaging/cooling parameters
         # ---------------------------------------------------------
-        NEW_TABLE_LINE(
-            "Sisyphus",
-            restore_time,
-            (
-                GLOBALS["Red_MOT_Frq_fin"]
-                + 0.5 * GLOBALS["SisyphusImg_Frq"]
-            ) / 1e6,
-            GLOBALS["SisyphusImg_Pow"],
-        )
+        Setpoint_Sisyphus.constant(restore_time, SISYPHUS_IMG_SETPOINT_V)
+        NEW_TABLE_LINE("Sisyphus", restore_time + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM)
 
         mj0_end = restore_time + 2*dt
 
@@ -988,12 +950,12 @@ for i in range(0,GLOBALS['n_loop']):
                 #
                 # Retains -33.52 dBm at 20 kHz from your current code.
                 lut_amplitude = np.array([
-                    0.01445440,  #   5 kHz
-                    0.01022508,  #  10
-                    0.00887837,  #  15
-                    0.00831764,  #  20
-                    0.00821297,  #  25
-                    0.00822243,  #  30
+                    2*0.01445440,  #   5 kHz
+                    2*0.01022508,  #  10
+                    2*0.00887837,  #  15
+                    2*0.00831764,  #  20
+                    2*0.00821297,  #  25
+                    2*0.00822243,  #  30
                     0.00833201,  #  35
                     0.00859014,  #  40
                     0.00884606,  #  45
@@ -1160,15 +1122,8 @@ for i in range(0,GLOBALS['n_loop']):
             tt = ready + preparation_lead + 10*dt
 
             # Restore red light for image 2.
-            NEW_TABLE_LINE(
-                "Sisyphus",
-                tt - 10*dt,
-                (
-                    GLOBALS["Red_MOT_Frq_fin"]
-                    + 0.5 * GLOBALS["SisyphusImg_Frq"]
-                ) / 1e6,
-                GLOBALS["SisyphusImg_Pow"],
-            )
+            Setpoint_Sisyphus.constant(tt - 10*dt, SISYPHUS_IMG_SETPOINT_V)
+            NEW_TABLE_LINE("Sisyphus", tt - 10*dt + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM)
 
         elif GLOBALS["rearrangement"]:
 
@@ -1281,15 +1236,8 @@ for i in range(0,GLOBALS['n_loop']):
                     "No time available for post-rearrangement cooling."
                 )
 
-            NEW_TABLE_LINE(
-                "Sisyphus",
-                second_sisyphus_start,
-                (
-                    GLOBALS["Red_MOT_Frq_fin"]
-                    + 0.5 * GLOBALS["SisyphusImg_Frq_2"]
-                ) / 1e6,
-                GLOBALS["SisyphusImg_Pow"]
-            )
+            Setpoint_Sisyphus.constant(second_sisyphus_start, SISYPHUS_IMG_2_SETPOINT_V)
+            NEW_TABLE_LINE("Sisyphus", second_sisyphus_start + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq_2"] ) / 1e6, SISYPHUS_QRF_POWER_DBM)
         # Hold the settled output before turning off the AOM.
         PID_blue_HOLD_TTL(
             second_imaging_start
@@ -1315,7 +1263,7 @@ for i in range(0,GLOBALS['n_loop']):
 
         while tt-t0 < GLOBALS['FluoImaging_duration']:
             if GLOBALS['FluoCoolingPulsing']:  #alternating cooling during fluorescence
-                NEW_TABLE_LINE('Sisyphus', tt+dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*(GLOBALS['SisyphusImg_Frq_2'] if GLOBALS['rearrangement'] else GLOBALS['SisyphusImg_Frq']))/1e6, GLOBALS['SisyphusImg_Pow'])
+                NEW_TABLE_LINE('Sisyphus', tt+dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*(GLOBALS['SisyphusImg_Frq_2'] if GLOBALS['rearrangement'] else GLOBALS['SisyphusImg_Frq']))/1e6, SISYPHUS_QRF_POWER_DBM)
                 tt+=delta_cooling
                 TABLE_MODE_OFF('Sisyphus', tt) 
             else:
@@ -1407,16 +1355,8 @@ for i in range(0,GLOBALS['n_loop']):
             # Allow the OFF trigger to finish before starting MJ0
             mj0_4x4_start = mj0_4x4_off + 10*dt
 
-            actual_mj0_duration = NEW_TABLE_LINE(
-                "Sisyphus",
-                mj0_4x4_start,
-                (
-                    GLOBALS["Red_MOT_Frq_fin"]
-                    + 0.5 * GLOBALS["SisyphusMJ0_Freq"]
-                ) / 1e6,
-                GLOBALS["SisyphusMJ0_Pow"],
-                GLOBALS["MJ0_Spectroscopy_duration"],
-            )
+            Setpoint_Sisyphus.constant(mj0_4x4_start, SISYPHUS_MJ0_SETPOINT_V)
+            actual_mj0_duration = NEW_TABLE_LINE("Sisyphus", mj0_4x4_start + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusMJ0_Freq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM, GLOBALS["MJ0_Spectroscopy_duration"])
 
             mj0_4x4_pulse_end = (
                 mj0_4x4_start + actual_mj0_duration
@@ -1515,16 +1455,8 @@ for i in range(0,GLOBALS['n_loop']):
 
             mj1_cooling_start = mj1_cursor
 
-            actual_mj1_cooling_duration = NEW_TABLE_LINE(
-                "Sisyphus",
-                mj1_cooling_start,
-                (
-                    GLOBALS["Red_MOT_Frq_fin"]
-                    + 0.5 * GLOBALS["SisyphusMJ1_Freq"]
-                ) / 1e6,
-                GLOBALS["SisyphusMJ1_Pow"],
-                cooling_duration,
-            )
+            Setpoint_Sisyphus.constant(mj1_cooling_start, SISYPHUS_MJ1_SETPOINT_V)
+            actual_mj1_cooling_duration = NEW_TABLE_LINE("Sisyphus", mj1_cooling_start + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusMJ1_Freq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM, cooling_duration)
 
             mj1_cooling_end = (
                 mj1_cooling_start + actual_mj1_cooling_duration
@@ -1577,15 +1509,8 @@ for i in range(0,GLOBALS['n_loop']):
             # 4. RESTORE NORMAL SISYPHUS COOLING
             # ====================================================
 
-            NEW_TABLE_LINE(
-                "Sisyphus",
-                mj1_cursor,
-                (
-                    GLOBALS["Red_MOT_Frq_fin"]
-                    + 0.5 * GLOBALS["SisyphusImg_Frq"]
-                ) / 1e6,
-                GLOBALS["SisyphusImg_Pow"],
-            )
+            Setpoint_Sisyphus.constant(mj1_cursor, SISYPHUS_IMG_SETPOINT_V)
+            NEW_TABLE_LINE("Sisyphus", mj1_cursor + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM)
 
             mj1_end = mj1_cursor + 2*dt
 
@@ -1680,15 +1605,8 @@ for i in range(0,GLOBALS['n_loop']):
                 tt - 20*ms
             )
 
-            NEW_TABLE_LINE(
-                "Sisyphus",
-                third_sisyphus_start,
-                (
-                    GLOBALS["Red_MOT_Frq_fin"]
-                    + 0.5 * GLOBALS["SisyphusImg_Frq_2"]
-                ) / 1e6,
-                GLOBALS["SisyphusImg_Pow"],
-            )
+            Setpoint_Sisyphus.constant(third_sisyphus_start, SISYPHUS_IMG_2_SETPOINT_V)
+            NEW_TABLE_LINE("Sisyphus", third_sisyphus_start + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq_2"] ) / 1e6, SISYPHUS_QRF_POWER_DBM)
 
         if co:
             t += (
@@ -1731,19 +1649,7 @@ for i in range(0,GLOBALS['n_loop']):
         while tt-t0 < GLOBALS['FluoImaging_duration']:
             
             if GLOBALS['FluoCoolingPulsing']:
-                NEW_TABLE_LINE(
-                    'Sisyphus',
-                    tt+dt,
-                    (
-                        GLOBALS['Red_MOT_Frq_fin']
-                        + 0.5 * (
-                            GLOBALS['SisyphusImg_Frq_2']
-                            if GLOBALS['rearrangement']
-                            else GLOBALS['SisyphusImg_Frq']
-                        )
-                    ) / 1e6,
-                    GLOBALS['SisyphusImg_Pow']
-                )
+                NEW_TABLE_LINE('Sisyphus', tt+dt, ( GLOBALS['Red_MOT_Frq_fin'] + 0.5 * ( GLOBALS['SisyphusImg_Frq_2'] if GLOBALS['rearrangement'] else GLOBALS['SisyphusImg_Frq'] ) ) / 1e6, SISYPHUS_QRF_POWER_DBM)
 
                 tt += delta_cooling
                 TABLE_MODE_OFF('Sisyphus', tt)
@@ -1764,6 +1670,8 @@ for i in range(0,GLOBALS['n_loop']):
             tt += delta_imaging
 
         # TABLE_MODE_OFF('Sisyphus', tt)  #solution that turns off Sisyphus beam
+
+        sisyphus_off_and_zero(tt)
 
         Shutter_ImagingBlue_TTL(tt + 2*dt, True)
         tt += 2*dt + shutter_time_close
@@ -1876,9 +1784,9 @@ t+=dt
 PID_blue_HOLD_TTL(t, False)
 t += dt
 # MOT_Blue3D_AOM_TTL(t, True) #re-open blue mot aom after switch off 
-TABLE_MODE_OFF('Sisyphus', t) 
+sisyphus_off_and_zero(t)
 
 # stop(t+GLOBALS['stop_buffering_time'])
-shot_end = t + GLOBALS['stop_buffering_time']
+shot_end = t + GLOBALS['stop_buffering_time'] + 1*sec
 print(f"Programmed shot duration: {shot_end / sec:.3f} seconds")
 stop(shot_end)

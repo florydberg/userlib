@@ -566,7 +566,21 @@ try:
             "Check whether 6x6 and 10x10 data are mixed."
         )
 
+    # Background ROI count is independent of the tweezer ROI count.
+    # Match only first-image background integral columns (not the _2nd/_3rd ones).
+    background_indices = sorted(
+        int(match.group(1))
+        for col in FluoAnalyser.columns
+        if (match := re.fullmatch(r"bg(\d+)_integral", str(col)))
+    )
+    if not background_indices:
+        raise ValueError("No background ROI integrals found in FluoAnalyser results.")
+    if background_indices != list(range(1, len(background_indices) + 1)):
+        raise ValueError("Background ROI indices are missing or non-consecutive.")
+
+    n_background = len(background_indices)
     print(f"Automatically detected {n_tweezer} tweezers")
+    print(f"Automatically detected {n_background} background ROIs")
     one_level_up = os.path.dirname(str(paths.iloc[-1]))
     two_levels_up = os.path.dirname(one_level_up)
 
@@ -594,14 +608,14 @@ try:
     # ---------------- Settings ----------------
     nbin = 50
 
-    threshold_first = 500
-    upper_threshold_first = 2000
+    threshold_first = 200  # Match FluoAnalyser_tweez.ATOM_THRESHOLD_FIRST
+    upper_threshold_first = 2000  # Legacy window bound; not used for occupied fraction
 
-    threshold_second = 500
-    upper_threshold_second = 2000
+    threshold_second = 200  # Match FluoAnalyser_tweez.ATOM_THRESHOLD_SECOND
+    upper_threshold_second = 2000  # Legacy window bound; not used for occupied fraction
 
-    threshold_third = 500
-    upper_threshold_third = 2000
+    threshold_third = 200  # Match FluoAnalyser_tweez.ATOM_THRESHOLD_THIRD
+    upper_threshold_third = 2000  # Legacy window bound; not used for occupied fraction
     # ------------------------------------------
 
     def finite_values(values):
@@ -620,7 +634,7 @@ try:
     )
     first_background = finite_values(
         FluoAnalyser[
-            [f"bg{i}_integral" for i in range(1, n_tweezer + 1)]
+            [f"bg{i}_integral" for i in background_indices]
         ].to_numpy()
     )
     images = [
@@ -644,7 +658,7 @@ try:
         )
         second_background = finite_values(
             FluoAnalyser[
-                [f"bg{i}_integral_2nd" for i in range(1, n_tweezer + 1)]
+                [f"bg{i}_integral_2nd" for i in background_indices]
             ].to_numpy()
         )
         # ============================================================
@@ -707,7 +721,7 @@ try:
         )
         third_background = finite_values(
             FluoAnalyser[
-                [f"bg{i}_integral_3rd" for i in range(1, n_tweezer + 1)]
+                [f"bg{i}_integral_3rd" for i in background_indices]
             ].to_numpy()
         )
         # ============================================================
@@ -852,7 +866,7 @@ try:
             fill=True,
             stacked=False,
             alpha=1.0,
-            label=["BG", "Atoms"],
+            label=["BG", "All tweezer ROIs"],
         )
 
         ax.set_title(
@@ -861,9 +875,13 @@ try:
         )
         ax.set_xlabel("photons")
         ax.set_ylabel("occurrences")
+        ax.axvline(threshold, color="black", linestyle="--", linewidth=1.4,
+                   label=f"Occupancy threshold = {threshold:g}")
         ax.legend()
 
-        selected = photons[(photons > threshold) & (photons < upper_threshold) ]
+        # Occupancy uses the same strict > threshold criterion as FluoAnalyser.
+        # Do not exclude bright ROIs above upper_threshold here.
+        selected = photons[photons > threshold]
         below = photons[photons <= threshold]
 
         fraction = ( selected.size / photons.size if photons.size else np.nan)
@@ -877,7 +895,8 @@ try:
         annotations = [
             (
                 0.75,
-                f"Above Threshold: {fraction:.2%}",
+                f"Above Threshold: {fraction:.2%}\n"
+                f"({selected.size}/{photons.size} ROIs)",
             ),
             (
                 0.65,
@@ -913,7 +932,7 @@ try:
 
         if saving_data:
             for source, source_counts in zip(
-                ["BG", "Atoms"], counts
+                ["BG", "All tweezer ROIs"], counts
             ):
                 csv_rows.extend(
                     [

@@ -40,6 +40,19 @@ plt.rcParams.update({
     "figure.dpi": 120,
 })
 
+def close_lyse_figure_if_open(identifier):
+    """Close a plot safely under Lyse's custom matplotlib figure manager.
+
+    Unlike matplotlib.pyplot.close, Lyse's override raises KeyError if
+    an identifier hasn't been allocated in the current analysis worker.
+    That is normal when switching Runmanager modes (e.g. MJ0 to PH).
+    """
+    try:
+        plt.close(identifier)
+    except KeyError:
+        pass
+
+
 # =============================================================================
 # CONFIGURATION
 # =============================================================================
@@ -53,6 +66,10 @@ plt.rcParams.update({
 #
 #   MJ1 spectroscopy:
 #       MJ1_Spectroscopy = True
+#
+#   Parametric heating:
+#       Parametric_heating = True  (automatic survival vs Parametric_Mod_Freq)
+#       No edits to PLOT_AXES / SCAN_NAMES / One_D required.
 #
 #   Release and recapture:
 #       release_recapture = True
@@ -86,7 +103,7 @@ One_D = True
 # Numbering is 1-based: TW 1 to TW 36.
 TWEEZERS_TO_PLOT = list(range(1, N_TWEEZERS + 1))
 TWEEZERS_TO_PLOT = list(range(4, 21))  # Includes TW 20
-PLOT_SURVIVAL_PER_TWEEZER = True
+PLOT_SURVIVAL_PER_TWEEZER = False
 # Examples:
 TWEEZERS_TO_PLOT = [12,13]
 TWEEZERS_TO_PLOT = [11, 12, 13, 14, 15, 16]
@@ -108,10 +125,10 @@ PLOT_INDIVIDUAL_TWEEZERS = False
 PLOT_ALL_TWEEZERS = False
 
 # Survival probability versus the selected normal scan parameter.
-PLOT_SURV_PROB_SCAN = False
+PLOT_SURV_PROB_SCAN = True
 
 # Survival versus hold time between images 1 and 2.
-PLOT_SURV_PROB = False
+PLOT_SURV_PROB = True
 
 
 # =============================================================================
@@ -266,11 +283,14 @@ TWEEZERS_4X4_TO_PLOT = list(range(1, 17))
 # The indices below are the ACTUAL Python list indices.
 # =============================================================================
 
-One_D = False
+One_D = True
 PLOT_GENERAL_SCANS = True
+# Additional 2D heatmaps: average occupied sites divided by N_TWEEZERS.
+# Uses the single-shot 0/1 occupancy results, not new image processing.
+PLOT_OCCUPANCY_2D = True
 SCAN_NAMES = [
-    "SisyphusImg_Frq",                     # 0
-    "SisyphusImg_Pow",                     # 1
+    "Parametric_Mod_Freq",                     # 0
+    "SisyphusImg_SetPoint",                     # 1
     # "Parametric_Mod_Freq",             # 2
     # "SisyphusImg_Pow",             # 3
     # "ImagingFluo_SetPoint",        # 4
@@ -281,8 +301,8 @@ SCAN_NAMES = [
 ]
 
 SCAN_UNITS = [
-    "MHz",  # LAC_Frq
-    "dBm",   # LAC_Pow
+    "kHz",  # LAC_Frq
+    "V",   # LAC_Pow
 #     "kHz",  # Parametric_Mod_Freq
 #     "dB",   # SisyphusImg_Pow
 #     "MHz",  # ImagingFluo_SetPoint (verify actual units)
@@ -367,6 +387,101 @@ def scalar_per_shot(values, name: str) -> np.ndarray:
 
     return np.asarray(output, dtype=float)
 
+def plot_parametric_heating_survival(
+    df: pd.DataFrame,
+    analyser: pd.DataFrame,
+    dataset_label: str,
+):
+    """Automatically plot Image 1 -> Image 2 survival for PH shots.
+
+    Runmanager flag: Parametric_heating
+    Scan variable: Parametric_Mod_Freq (stored in Hz; plotted in kHz)
+
+    FluoAnalyser_tweez saves mj0_n_initial and mj0_n_survived for
+    every second-shot measurement, even when MJ0_Spectroscopy is False.
+    Hence these counts also correctly describe survival during PH.
+    """
+    figure_number = 111  # Lyse requires integer Matplotlib figure identifiers.
+
+    required_globals = ["Parametric_heating", "Parametric_Mod_Freq"]
+    required_results = ["mj0_n_initial", "mj0_n_survived"]
+    missing = (
+        [name for name in required_globals if name not in df.columns]
+        + [name for name in required_results if name not in analyser.columns]
+    )
+    if missing:
+        print(f"Skipping parametric heating survival: missing {missing}")
+        close_lyse_figure_if_open(figure_number)
+        return None
+
+    enabled = scalar_per_shot(df["Parametric_heating"], "Parametric_heating") != 0
+    if not enabled[-1]:
+        close_lyse_figure_if_open(figure_number)
+        return None
+
+    frequency_hz = scalar_per_shot(df["Parametric_Mod_Freq"], "Parametric_Mod_Freq")
+    n_initial = scalar_per_shot(analyser["mj0_n_initial"], "mj0_n_initial")
+    n_survived = scalar_per_shot(analyser["mj0_n_survived"], "mj0_n_survived")
+
+    # Parametric heating is performed between Image 1 and Image 2.
+    valid = (
+        enabled
+        & np.isfinite(frequency_hz)
+        & (frequency_hz > 0)
+        & np.isfinite(n_initial)
+        & np.isfinite(n_survived)
+        & (n_initial > 0)
+        & (n_survived >= 0)
+        & (n_survived <= n_initial)
+    )
+    if "second_shot" in df.columns:
+        valid &= scalar_per_shot(df["second_shot"], "second_shot") != 0
+
+    if not np.any(valid):
+        print("No valid parametric heating survival measurements yet.")
+        close_lyse_figure_if_open(figure_number)
+        return None
+
+    # Pool repetitions at each modulation frequency, weighting by the
+    # number of initially occupied sites (same definition as the MJ0 plot).
+    measurements = pd.DataFrame({
+        "frequency_kHz": np.round(frequency_hz[valid] , 6),
+        "n_initial": n_initial[valid],
+        "n_survived": n_survived[valid],
+    })
+    grouped = (
+        measurements.groupby("frequency_kHz", sort=True)
+        .agg(
+            n_initial=("n_initial", "sum"),
+            n_survived=("n_survived", "sum"),
+            n_shots=("frequency_kHz", "size"),
+        )
+        .reset_index()
+    )
+    grouped["survival"] = grouped["n_survived"] / grouped["n_initial"]
+    grouped["sem"] = np.sqrt(
+        grouped["survival"] * (1 - grouped["survival"]) / grouped["n_initial"]
+    )
+
+    fig = plt.figure(figure_number, figsize=(9, 6))
+    fig.clear()
+    ax = fig.add_subplot(111)
+    ax.errorbar(
+        grouped["frequency_kHz"], grouped["survival"],
+        yerr=grouped["sem"], fmt="o-", capsize=4, markersize=5,
+    )
+    ax.set_xlabel("Parametric modulation frequency (kHz)")
+    ax.set_ylabel("Conditional survival: Image 1 -> Image 2")
+    ax.set_ylim(-0.03, 1.03)
+    ax.set_title(f"Parametric heating — {dataset_label}")
+    ax.grid(axis="y", alpha=0.25)
+    fig.tight_layout()
+
+    print("\nPARAMETRIC HEATING SURVIVAL (Image 1 -> Image 2):")
+    print(grouped.to_string(index=False))
+    return fig
+
+
 def plot_mj0_survival(
     df: pd.DataFrame,
     analyser: pd.DataFrame,
@@ -436,7 +551,7 @@ def plot_mj0_survival(
     # If the CURRENT shot does not have MJ0 enabled,
     # do not show an old/stale spectroscopy plot.
     if not mj0_enabled[-1]:
-        plt.close(101)
+        close_lyse_figure_if_open(101)
         return None
 
 
@@ -585,8 +700,8 @@ def plot_mj0_4x4_survival(df, analyser, dataset_label):
     enabled = np.isfinite(mode_values) & (mode_values != 0)
 
     if not enabled[-1]:
-        plt.close(103)
-        plt.close(104)
+        close_lyse_figure_if_open(103)
+        close_lyse_figure_if_open(104)
         return None, None
 
     frequencies = np.round(
@@ -810,7 +925,7 @@ def plot_mj0_4x4_survival(df, analyser, dataset_label):
                 )
 
         else:
-            plt.close(individual_fig)
+            close_lyse_figure_if_open(individual_fig)
             individual_fig = None
 
     return fig, individual_fig
@@ -888,7 +1003,7 @@ def plot_individual_survival_vs_scan(df, analyser, dataset_label):
         plotted += 1
 
     if not plotted:
-        plt.close(fig)
+        close_lyse_figure_if_open(fig)
         return None
 
     ax.set_xlabel(f"{parameter} ({unit})")
@@ -1258,7 +1373,7 @@ def plot_mj0_survival_per_tweezer(
 
     # Do not show a stale MJ0 plot if current shot has MJ0 off
     if not mj0_enabled[-1]:
-        plt.close(102)
+        close_lyse_figure_if_open(102)
         return None
 
     frequencies = scalar_per_shot(
@@ -1547,7 +1662,7 @@ def plot_survival_per_tweezer(
     )
 
     if not enabled[-1]:
-        plt.close(107)
+        close_lyse_figure_if_open(107)
         return None
 
     x_values = (
@@ -1681,7 +1796,7 @@ def plot_survival_per_tweezer(
         plotted += 1
 
     if plotted == 0:
-        plt.close(fig)
+        close_lyse_figure_if_open(fig)
         print(f"No valid individual-tweezer data for {figure_name}.")
         return None
 
@@ -1794,6 +1909,23 @@ def load_roi_integrals(analyser: pd.DataFrame, suffix: str = "") -> np.ndarray:
     return values
 
 
+def load_roi_occupancies(analyser: pd.DataFrame, suffix: str = "") -> np.ndarray:
+    """Load the existing thresholded per-tweezer occupancy (0 or 1).
+
+    Shape: (N_TWEEZERS, number_of_shots); 0 = empty, 1 = occupied.
+    Same threshold decisions as FluoAnalyser_tweez.py, without reading images.
+    """
+    columns = [f"tw{i}_occupied{suffix}" for i in range(1, N_TWEEZERS + 1)]
+    missing = [name for name in columns if name not in analyser.columns]
+    if missing:
+        raise KeyError(f"Missing occupancy results for image '{suffix}': {missing[:5]}")
+    occupancy = analyser.loc[:, columns].to_numpy(dtype=float).T
+    finite = occupancy[np.isfinite(occupancy)]
+    if np.any((finite != 0) & (finite != 1)):
+        raise ValueError("Occupancy results must be binary (0 or 1).")
+    return occupancy
+
+
 def make_dataset_label(paths: pd.Series) -> str:
     """List exact dataset numbers, grouped by experimental date."""
     filenames = paths.astype(str).map(lambda p: Path(p).name)
@@ -1818,6 +1950,40 @@ def make_dataset_label(paths: pd.Series) -> str:
     return "; ".join(parts)
 
 
+def make_short_save_label(paths: pd.Series) -> str:
+    """A short, collision-resistant stem for Windows plot/CSV filenames.
+
+    Display titles can still use the detailed make_dataset_label(paths).
+    Filename examples: 2026-11-22_ds0063-0103_n29_a82f64d0
+    The short digest distinguishes different sets with identical endpoints.
+    """
+    import hashlib
+
+    import ntpath
+    filenames = [ntpath.basename(str(p)) for p in paths]
+    date = filenames[0][:10] if filenames else "unknown-date"
+    dataset_numbers = []
+    import re
+    for filename in filenames:
+        match = re.search(r"_(\d{4})_", filename)
+        if match:
+            dataset_numbers.append(int(match.group(1)))
+
+    unique_numbers = sorted(set(dataset_numbers))
+    if unique_numbers:
+        if len(unique_numbers) == 1:
+            range_part = f"ds{unique_numbers[0]:04d}"
+        else:
+            range_part = f"ds{unique_numbers[0]:04d}-{unique_numbers[-1]:04d}"
+    else:
+        range_part = "loaded"
+
+    # Order-independent digest of the actual included shot paths.
+    digest_input = "\n".join(sorted(str(p) for p in paths))
+    digest = hashlib.sha1(digest_input.encode("utf-8")).hexdigest()[:8]
+    return f"{date}_{range_part}_n{len(paths)}_{digest}"
+
+
 def output_directory(paths: pd.Series) -> Path:
     """
     Keep the original convention:
@@ -1830,6 +1996,7 @@ def aggregate_nd_scan(
     scan_values: list[np.ndarray],
     roi_integrals: np.ndarray,
     shot_name: str,
+    roi_occupancies: np.ndarray | None = None,
 ) -> pd.DataFrame:
     """
     Aggregate all loaded shots by their full N-dimensional scan coordinate.
@@ -1840,6 +2007,11 @@ def aggregate_nd_scan(
     3. calculate SEM across the 36 tweezer means.
     """
     n_shots = roi_integrals.shape[1]
+    if roi_occupancies is not None and roi_occupancies.shape != (N_TWEEZERS, n_shots):
+        raise ValueError(
+            f"Expected occupancy shape {(N_TWEEZERS, n_shots)}, "
+            f"got {roi_occupancies.shape}"
+        )
 
     if any(values.size != n_shots for values in scan_values):
         raise ValueError("Each scan parameter must have one value per shot.")
@@ -1894,6 +2066,22 @@ def aggregate_nd_scan(
             "n_tweezers": n_valid_tweezers,
             "n_repetitions": len(shot_indices),
         }
+
+        if roi_occupancies is not None:
+            # Each column is a single shot's binary occupation vector.
+            # Repetitions at the same scan coordinate are averaged.
+            # Only complete 100-ROI measurements are included.
+            occupied = roi_occupancies[:, shot_indices]
+            complete = np.all(np.isfinite(occupied), axis=0)
+            if np.any(complete):
+                occupied_per_shot = np.sum(occupied[:, complete] == 1, axis=0)
+                row["mean_occupied_count"] = float(np.mean(occupied_per_shot))
+                row["occupancy_fraction"] = float(
+                    np.mean(occupied_per_shot) / N_TWEEZERS
+                )
+            else:
+                row["mean_occupied_count"] = np.nan
+                row["occupancy_fraction"] = np.nan
 
         for i, (mean, sem) in enumerate(
             zip(tweezer_means, tweezer_sems),
@@ -2022,6 +2210,63 @@ def plot_2d_heatmap(
     return fig
 
 
+def plot_2d_occupancy_heatmap(
+    results: pd.DataFrame,
+    shot_name: str,
+    x_parameter: str,
+    y_parameter: str,
+    fixed_dimensions: dict[str, float],
+    dataset_label: str,
+):
+    """Plot mean number of occupied sites / N_TWEEZERS on the same scan grid."""
+    data = results[results["shot"] == shot_name].copy()
+    for parameter, value in fixed_dimensions.items():
+        data = data[np.isclose(data[parameter], value)]
+    if data.empty or not data["occupancy_fraction"].notna().any():
+        return None
+
+    heatmap = data.pivot_table(
+        index=y_parameter,
+        columns=x_parameter,
+        values="occupancy_fraction",
+        aggfunc="mean",
+    ).sort_index().sort_index(axis=1)
+    if heatmap.empty:
+        return None
+
+    fig, ax = plt.subplots(figsize=(10, 7), constrained_layout=True)
+    sns.heatmap(
+        heatmap,
+        cmap="viridis",
+        vmin=0.0,
+        vmax=1.0,
+        annot=True,
+        fmt=".2f",
+        linewidths=0.4,
+        mask=heatmap.isna(),
+        cbar_kws={"label": f"Occupied fraction (N/{N_TWEEZERS})"},
+        ax=ax,
+    )
+    ax.set_xticks(np.arange(len(heatmap.columns)) + 0.5)
+    ax.set_xticklabels([f"{x:.2f}" for x in heatmap.columns])
+    ax.set_yticks(np.arange(len(heatmap.index)) + 0.5)
+    ax.set_yticklabels([f"{y:.2f}" for y in heatmap.index])
+
+    x_unit = SCAN_UNITS[SCAN_NAMES.index(x_parameter)]
+    y_unit = SCAN_UNITS[SCAN_NAMES.index(y_parameter)]
+    ax.set_xlabel(f"{x_parameter} ({x_unit})")
+    ax.set_ylabel(f"{y_parameter} ({y_unit})")
+
+    slice_text = ", ".join(
+        f"{name}={value:g}" for name, value in fixed_dimensions.items()
+    )
+    title = f"Occupied tweezers / {N_TWEEZERS} - {shot_name} image ({dataset_label})"
+    if slice_text:
+        title += f"\n{slice_text}"
+    ax.set_title(title)
+    return fig
+
+
 def plot_nd(
     results: pd.DataFrame,
     dataset_label: str,
@@ -2140,6 +2385,18 @@ def plot_nd(
 
         figures.append((f"{shot_name}_heatmap", figure))
 
+        if PLOT_OCCUPANCY_2D:
+            occupancy_figure = plot_2d_occupancy_heatmap(
+                results=results,
+                shot_name=shot_name,
+                x_parameter=x_parameter,
+                y_parameter=y_parameter,
+                fixed_dimensions=fixed_dimensions,
+                dataset_label=dataset_label,
+            )
+            if occupancy_figure is not None:
+                figures.append((f"{shot_name}_occupancy_heatmap", occupancy_figure))
+
     return figures
 
 def plot_individual_tweezers(results, dataset_label):
@@ -2231,7 +2488,7 @@ def plot_survival_scan(
     enabled = np.isfinite(mode_values) & (mode_values != 0)
 
     if not enabled[-1]:
-        plt.close(figure_name)
+        close_lyse_figure_if_open(110)
         return None
 
     x_values = (
@@ -2291,7 +2548,8 @@ def plot_survival_scan(
     )
 
     # Plot.
-    fig = plt.figure(figure_name, figsize=(9, 6))
+    # Lyse requires an integer Matplotlib figure identifier.
+    fig = plt.figure(110, figsize=(9, 6))
     fig.clear()
     ax = fig.add_subplot(111)
 
@@ -2359,7 +2617,7 @@ def plot_mj1_multiple_curves(
     ) != 0
 
     if not enabled[-1]:
-        plt.close(106)
+        close_lyse_figure_if_open(106)
         return None
 
     # Parametro sull'asse X
@@ -2942,7 +3200,8 @@ def plot_hold_survival_1_2(df, analyser, dataset_label):
         / grouped["n_initial"]
     )
 
-    fig = plt.figure(figure_name, figsize=(9, 6))
+    # Lyse requires an integer Matplotlib figure identifier.
+    fig = plt.figure(108, figsize=(9, 6))
     fig.clear()
     ax = fig.add_subplot(111)
 
@@ -2983,7 +3242,7 @@ def plot_hold_survival_per_tweezer_1_2(df, analyser, dataset_label):
     ) != 0
 
     if not enabled[-1]:
-        plt.close(figure_name)
+        close_lyse_figure_if_open(109)
         return None
 
     # Lyse stores ms; plot seconds.
@@ -2992,7 +3251,8 @@ def plot_hold_survival_per_tweezer_1_2(df, analyser, dataset_label):
         9
     )
 
-    fig = plt.figure(figure_name, figsize=(10, 6))
+    # Lyse requires an integer Matplotlib figure identifier.
+    fig = plt.figure(109, figsize=(10, 6))
     fig.clear()
     ax = fig.add_subplot(111)
 
@@ -3082,7 +3342,7 @@ def plot_hold_survival_per_tweezer_1_2(df, analyser, dataset_label):
         plotted += 1
 
     if plotted == 0:
-        plt.close(fig)
+        close_lyse_figure_if_open(fig)
         print("No valid individual tweezer survival data.")
         return None
 
@@ -3411,6 +3671,7 @@ def main():
     paths = df["filepath"]
     analyser = df["FluoAnalyser_tweez"]
     dataset_label = make_dataset_label(paths)
+    save_label = make_short_save_label(paths)  # Short filename, full title retained.
     output_dir = output_directory(paths)
 
 
@@ -3427,7 +3688,23 @@ def main():
             if "mj0" in str(column).lower()
         ])
 
-    if PLOT_SURV_PROB:
+    # Read the Runmanager switch directly. No Python plotting flags need
+    # to be changed when switching between MJ0 and parametric heating.
+    parametric_enabled = (
+        "Parametric_heating" in df.columns
+        and bool(scalar_per_shot(df["Parametric_heating"], "Parametric_heating")[-1])
+    )
+    if parametric_enabled:
+        # Prevent old MJ0 / general / hold-time figures from lingering when
+        # switching to PH. Numeric figure IDs are required by this Lyse.
+        for figure_id in range(100, 111):
+            close_lyse_figure_if_open(figure_id)
+    else:
+        close_lyse_figure_if_open(111)  # Do not leave a stale PH figure after switching modes.
+
+    # Hold-time survival is an independent optional analysis, not the
+    # parametric-heating scan. Suppress it automatically during PH shots.
+    if PLOT_SURV_PROB and not parametric_enabled:
 
         hold_survival_figure = plot_hold_survival_1_2(
             df=df,
@@ -3456,7 +3733,7 @@ def main():
 
             if SAVE_PLOTS:
                 output_path = output_dir / (
-                    f"{dataset_label.replace(' ', '_')}_{suffix}.png"
+                    f"{save_label}_{suffix}.png"
                 )
 
                 fig.savefig(
@@ -3496,7 +3773,7 @@ def main():
     if not mj0_4x4_enabled:
         for figure_id in (103, 104):
             try:
-                plt.close(figure_id)
+                close_lyse_figure_if_open(figure_id)
             except KeyError:
                 pass  # Figure hasn't been created; nothing to close.
 
@@ -3518,7 +3795,20 @@ def main():
     # MJ0 AFTER REARRANGEMENT: Image 2 -> Image 3
     # ---------------------------------------------------------
 
-    if mj0_4x4_enabled:
+    # Runmanager selects PH automatically, just as it selects MJ0.
+    # PH takes precedence if multiple spectroscopy switches are enabled;
+    # in that case the measured survival includes all enabled pulses.
+    if parametric_enabled:
+        if mj0_enabled or mj0_4x4_enabled or mj1_enabled or rr_enabled:
+            print("WARNING: Parametric_heating is enabled together with "
+                  "another spectroscopy/survival mode. Disable other "
+                  "modes if you want to isolate parametric heating.")
+        survival_figure = plot_parametric_heating_survival(
+            df=df, analyser=analyser, dataset_label=dataset_label,
+        )
+        plot_suffix = "parametric_heating_conditional_survival"
+
+    elif mj0_4x4_enabled:
 
         survival_figure, individual_figure = (
             plot_mj0_4x4_survival(
@@ -3655,7 +3945,7 @@ def main():
             for suffix, fig in figures_to_save:
 
                 output_path = output_dir / (
-                    f"{dataset_label.replace(' ', '_')}_{suffix}.png"
+                    f"{save_label}_{suffix}.png"
                 )
 
                 fig.savefig(
@@ -3668,6 +3958,12 @@ def main():
 
         if figures_to_save:
             plt.show()
+
+    # Parametric heating must work with the Runmanager checkbox alone:
+    # do not require One_D, PLOT_AXES, SCAN_NAMES, PLOT_SURV_PROB_SCAN,
+    # PLOT_GENERAL_SCANS, or N_TWEEZERS to be edited for this plot.
+    if parametric_enabled:
+        return
 
     # Spectroscopy plots above remain available.
     # Continue into general 1D/2D plotting when requested.
@@ -3691,6 +3987,12 @@ def main():
     first_shot = load_roi_integrals(analyser, suffix="")
     second_shot = load_roi_integrals(analyser, suffix="_2nd")
 
+    # The 0/1 results were already computed by FluoAnalyser_tweez.py.
+    # Keep all 100 ROI occupancies even when the fluorescence branch
+    # restricts rearranged images to the final 4x4 sites.
+    first_occupancy = load_roi_occupancies(analyser, suffix="")
+    second_occupancy = load_roi_occupancies(analyser, suffix="_2nd")
+
     # Automatically detect whether image 3 is available
     third_columns = [
         f"tw{i}_integral_3rd"
@@ -3706,6 +4008,11 @@ def main():
         third_available = np.isfinite(third_shot).any()
     else:
         third_shot = None
+
+    third_occupancy = (
+        load_roi_occupancies(analyser, suffix="_3rd")
+        if third_available else None
+    )
 
 
     # ============================================================
@@ -3737,12 +4044,14 @@ def main():
         scan_values=scan_values,
         roi_integrals=first_shot,
         shot_name="first",
+        roi_occupancies=first_occupancy,
     )
 
     second_results = aggregate_nd_scan(
         scan_values=scan_values,
         roi_integrals=second_shot,
         shot_name="second",
+        roi_occupancies=second_occupancy,
     )
 
     all_results = [first_results, second_results]
@@ -3753,6 +4062,7 @@ def main():
             scan_values=scan_values,
             roi_integrals=third_shot,
             shot_name="third",
+            roi_occupancies=third_occupancy,
         )
 
         all_results.append(third_results)
@@ -3784,16 +4094,12 @@ def main():
 
     shot_numbers = sorted(shot_numbers)
 
-    if len(shot_numbers) == 1:
-        shot_label = f"shot_{shot_numbers[0]:04d}"
-    else:
-        shot_label = "shots_" + "_".join(
-            f"{number:04d}" for number in shot_numbers
-        )
-
+    # Keep filenames short even when hundreds of datasets are loaded.
+    # The full dataset list remains in figure titles via dataset_label.
+    save_label = make_short_save_label(paths)
     output_dir = output_directory(paths)
 
-    stem = f"{date}_{shot_label}_{'_'.join(SCAN_NAMES[index] for index in PLOT_AXES)}_ND_tweezer_ROI"
+    stem = f"{save_label}_{'_'.join(SCAN_NAMES[index] for index in PLOT_AXES)}_ND_tweezer_ROI"
 
     if SAVE_CSV:
         csv_path = output_dir / f"{stem}.csv"

@@ -1149,7 +1149,7 @@ class MOGLabs_QRF_Tab(DeviceTab):
 class MOGLabs_QRF_Worker(Worker):
     def _set_qrf_phase(self, phase):
         self._qrf_phase = phase
-        if TRACE_QRF_COMMANDS and self.device_name == "QRF_Blue":
+        if TRACE_QRF_COMMANDS and self.device_name in ("QRF_Blue", "QRF_Red"):
             self.logger.warning(
                 "QRF_PHASE monotonic=%.6f phase=%s shot=%s",
                 time.monotonic(), phase, getattr(self, 'shot_file', None),
@@ -1170,30 +1170,58 @@ class MOGLabs_QRF_Worker(Worker):
         self.ModStatus = {}            
         self.ModParameter = {} 
 
-        # Andre: to rescue table-stucked channels
+        # Recover channels from a previous buffered shot before BLACS starts.
+        # QRF_Red must start in NSB on all four physical channels, so the
+        # front panel can change FREQ/POW before a shot is queued.
         if self.reconnect('init'):
-            for channel in range(MAX_NUM_CHANNELS): 
-                try:
-                    self.dev.cmd(f'TABLE,STOP,{channel+1}') 
-                    self.dev.cmd(f'TABLE,CLEAR,{channel+1}')  
-                    self.dev.cmd(f'MODE,%i,NSB' % (channel+1))
-                    self.dev.cmd(f"ON,{channel+1},SIG")
-                    print(f"Ch {channel} end of table mode")
-                except:
-                    print(f"Ch {channel} already in normal mode")
-                    self.dev.cmd('MODE,%i,NSB' % (channel+1))
-                    self.dev.cmd(f"ON,{channel+1},SIG")
-            
-            
+            for channel in range(MAX_NUM_CHANNELS):
+                physical_ch = channel + 1
+                current_mode = self.dev.ask(f"MODE,{physical_ch}").strip().upper()
+
+                if self.device_name == "QRF_Red":
+                    if current_mode == "TSB":
+                        table_status = self.dev.ask(
+                            f"TABLE,STATUS,{physical_ch}"
+                        ).strip().upper()
+                        if table_status not in ("EMPTY", "READY"):
+                            self.dev.cmd(f"TABLE,STOP,{physical_ch}")
+                        self.dev.cmd(f"TABLE,CLEAR,{physical_ch}")
+                        self.dev.cmd(f"MODE,{physical_ch},NSB")
+                    elif current_mode != "NSB":
+                        self.dev.cmd(f"MODE,{physical_ch},NSB")
+
+                    # Sisyphus (CH1), Red MOT (CH2), and the spare CH4
+                    # are enabled in normal mode for manual/front-panel use.
+                    # CH3's external AM configuration is restored below.
+                    if physical_ch in (1, 2, 4):
+                        self.dev.cmd(f"ON,{physical_ch},ALL")
+                    else:
+                        self.dev.cmd(f"ON,{physical_ch},SIG")
+                    actual_mode = self.dev.ask(f"MODE,{physical_ch}").strip().upper()
+                    if actual_mode != "NSB":
+                        raise RuntimeError(
+                            f"QRF_Red CH{physical_ch}: expected NSB at startup, "
+                            f"got {actual_mode}"
+                        )
+                    print(f"QRF_Red CH{physical_ch} STARTUP MODE: {actual_mode}")
+                else:
+                    # Preserve the existing startup behavior of QRF_Blue.
+                    if current_mode == "TSB":
+                        self.dev.cmd(f"TABLE,CLEAR,{physical_ch}")
+                        self.dev.cmd(f"MODE,{physical_ch},NSB")
+                    elif current_mode != "NSB":
+                        self.dev.cmd(f"MODE,{physical_ch},NSB")
+                    self.dev.cmd(f"ON,{physical_ch},SIG")
+
                 self.ModStatus[channel] = False
                 self.ModParameter[channel] = 'AMPL'
-                self.PIDstatus[channel]=False
-                ask=self.dev.ask(f'PID,STATUS,{channel+1}')
+                self.PIDstatus[channel] = False
+                ask = self.dev.ask(f'PID,STATUS,{physical_ch}')
+
             self.restore_imaging_am(2)
             if self.device_name == "QRF_Blue":
                 self.dev.cmd("ON,3,ALL")
                 print("Blue Imaging QRF: RF output kept ON")
-                # print(f'PID of channel {channel} is {str(ask)}')
         self._set_qrf_phase('manual')
 
     def reconnect(self, name):
@@ -1206,7 +1234,7 @@ class MOGLabs_QRF_Worker(Worker):
             print('%s: no connection.' % (name))
             return False
         self.dev.flush()
-        if TRACE_QRF_COMMANDS and self.device_name == "QRF_Blue":
+        if TRACE_QRF_COMMANDS and self.device_name in ("QRF_Blue", "QRF_Red"):
             import sys
             original_cmd = self.dev.cmd
 
@@ -1285,16 +1313,28 @@ class MOGLabs_QRF_Worker(Worker):
         # try to reconnect. return on failure.
         if (self.dev is None) and (not self.reconnect('program_manual')):
             return
-        # TODO: Optimise this so that only items that have changed are reprogrammed by storing the last programmed values
-        # For each DDS channel
-        
+        # BLACS manual edits can change RF settings on CH1/CH2 once the
+        # preceding shot has returned them to NSB. Never send static
+        # frequency/power/phase commands to an active table-mode channel.
         for i in range(MAX_NUM_CHANNELS):
-            # and for each subchnl in the DDS,
+            if self.device_name == "QRF_Red" and i in (0, 1):
+                mode = self.dev.ask(f"MODE,{i+1}").strip().upper()
+                if mode == "TSB":
+                    self.logger.warning(
+                        "Skipping manual FREQ/POW/PHASE for CH%d: still in TSB", i+1
+                    )
+                    continue
             for subchnl in ['freq', 'amp', 'phase']:
                 self.program_static(i, subchnl, front_panel_values['channel %d' % i][subchnl])
             # for pid_setting in ['P', 'I', 'D', 'SetPoint']:
             #     self.program_PID(i, pid_setting, PID_values['channel %d' % i][pid_setting])
 
+        # In BLACS manual mode, keep CH1 and CH2 RF signals enabled.
+        # This makes their QRF LEDs green if their amplifiers are also on.
+        # WARNING: RF (and potentially laser light) remains on between shots.
+        if self.device_name == "QRF_Red":
+            self.dev.cmd("ON,1,SIG")
+            self.dev.cmd("ON,2,SIG")
         values = self.check_remote_values()
         self._set_qrf_phase('manual')
         return values
@@ -1502,8 +1542,14 @@ class MOGLabs_QRF_Worker(Worker):
                             st = time.time()
                             # oldtable = self.smart_cache['TABLE_DATA%i'%channel]
                             ddsno = channel
-                            if fresh or (line['freq'], line['phase' ], line['amp']) != 0: 
-                                command = 'TABLE,APPEND,%d,%.3f,%.3f,%.3f,0x1, TRIG' % (ddsno+1, 1e-3*line['freq'], 1e-2*line['amp'], line['phase'])
+                            if fresh or (line['freq'], line['phase' ], line['amp']) != 0:
+                                # Only Sisyphus CH1 needs a true RF-OFF table entry.
+                                # 0.000 means 0 dBm (still RF), whereas 0x0 is DDS OFF.
+                                if self.device_name == "QRF_Red" and channel == 0 and line['amp'] == 0:
+                                    rf_power = "0x0"
+                                else:
+                                    rf_power = f"{1e-2 * line['amp']:.3f}"
+                                command = f"TABLE,APPEND,{ddsno+1},{1e-3*line['freq']:.3f},{rf_power},{line['phase']:.3f},0x1,TRIG"
                                 print(f"A line in the table of Ch {ddsno} has changed sending command", command)
                                 self.dev.cmd(command)
 
@@ -1531,6 +1577,18 @@ class MOGLabs_QRF_Worker(Worker):
                             self.dev.ask("STATUS,2"),
                         )
 
+
+                    # -------------------------------------------------
+                    # Sisyphus is on QRF_Red physical CH1 (Python channel 0).
+                    # MODE,1,TSB and arming the table are independent of the
+                    # external PID voltage; ensure the CH1 RF output is enabled.
+                    # -------------------------------------------------
+                    if self.device_name == "QRF_Red" and channel == 0:
+                        self.dev.cmd("ON,1,ALL")
+                        status = int(self.dev.ask("STATUS,1"))
+                        print(f"SISYPHUS CH1 output STATUS before ARM: {status}")
+                        if status != 3:
+                            raise RuntimeError(f"Sisyphus CH1 RF signal/amplifier not enabled: STATUS={status}")
 
                     # -------------------------------------------------
                     # ARM EVERY TABLE-MODE CHANNEL
@@ -1575,6 +1633,9 @@ class MOGLabs_QRF_Worker(Worker):
                         f"after ARM: {status}"
                     )
                     print('table armed')
+                    if self.device_name == "QRF_Red" and channel == 0:
+                        print("SISYPHUS CH1 TABLE STATUS AFTER ARM:", self.dev.ask("TABLE,STATUS,1"))
+                        print("SISYPHUS CH1 OUTPUT STATUS AFTER ARM:", self.dev.ask("STATUS,1"))
                     # self.dev.cmd('TABLE,START,%i' % (channel+1))
                     # print('table started')
                     table_data = None
@@ -1647,9 +1708,58 @@ class MOGLabs_QRF_Worker(Worker):
         )
         print('Transition to manual')
 
+        if self.device_name == "QRF_Red" and self.dev is not None:
+            # End-of-shot recovery: CH1 Sisyphus and CH2 Red MOT return to
+            # normal (NSB) mode so front-panel and BLACS manual controls work.
+            # Only stop a table that is actually armed/running/waiting.
+            for physical_ch in (1, 2):
+                mode = self.dev.ask(f"MODE,{physical_ch}").strip().upper()
+                if mode == "TSB":
+                    table_status = self.dev.ask(
+                        f"TABLE,STATUS,{physical_ch}"
+                    ).strip().upper()
+                    if table_status not in ("EMPTY", "READY"):
+                        self.dev.cmd(f"TABLE,STOP,{physical_ch}")
+                    self.dev.cmd(f"TABLE,CLEAR,{physical_ch}")
+                    self.dev.cmd(f"MODE,{physical_ch},NSB")
+                elif mode != "NSB":
+                    self.dev.cmd(f"MODE,{physical_ch},NSB")
+                actual_mode = self.dev.ask(f"MODE,{physical_ch}").strip().upper()
+                if actual_mode != "NSB":
+                    raise RuntimeError(
+                        f"QRF_Red CH{physical_ch}: expected NSB after shot, got {actual_mode}"
+                    )
+                print(f"QRF_Red CH{physical_ch} AFTER SHOT MODE: {actual_mode}")
+
+            # MODE -> NSB disables the RF signal. Reenable it AFTER switching
+            # each channel to NSB so CH1 and CH2 have green channel LEDs.
+            # WARNING: RF (and potentially laser light) remains on between shots.
+            self.dev.cmd("ON,1,SIG")
+            self.dev.cmd("ON,2,SIG")
+            for physical_ch in (1, 2):
+                status = int(self.dev.ask(f"STATUS,{physical_ch}"))
+                print(f"QRF_Red CH{physical_ch} AFTER SHOT STATUS: {status}")
+                if status != 3:
+                    self.logger.warning(
+                        "QRF_Red CH%d expected green LED (STATUS=3), got %d",
+                        physical_ch, status,
+                    )
+            if abort:
+                self.restore_imaging_am(2)
+            self._set_qrf_phase('manual')
+            return True
+
         if self.dev is not None:
 
             for channel in range(MAX_NUM_CHANNELS):
+
+                # QRF_Red physical CH4 is not used for Sisyphus anymore.
+                # Its normal mode must not receive TABLE,STOP,4.
+                if self.device_name == "QRF_Red" and channel == 3:
+                    mode = self.dev.ask("MODE,4").strip().upper()
+                    if mode != "TSB":
+                        print("QRF_Red CH4 already in normal mode; skipping TABLE,STOP")
+                        continue
 
                 # Leave physical channel 3 unchanged on both QRFs
                 # after a successfully completed shot.
@@ -1661,6 +1771,10 @@ class MOGLabs_QRF_Worker(Worker):
                     continue
 
                 try:
+
+                    if self.device_name == "QRF_Red" and channel == 0:
+                        print("SISYPHUS CH1 TABLE STATUS BEFORE CLEANUP:", self.dev.ask("TABLE,STATUS,1"))
+                        print("SISYPHUS CH1 OUTPUT STATUS BEFORE CLEANUP:", self.dev.ask("STATUS,1"))
 
                     # =========================================================
                     # RED MOT DIAGNOSTIC BEFORE CLEANUP
@@ -1747,20 +1861,11 @@ class MOGLabs_QRF_Worker(Worker):
 
 
                     # =========================================================
-                    # RETURN TO NORMAL / STATIC MODE
-                    #
-                    # DIAGNOSTIC:
-                    # Do NOT switch RedMOT physical channel 2
-                    # (Python channel 1) back to NSB.
-                    # Leave it in table mode between shots.
+                    # RETURN TO NORMAL MODE AFTER STOP + CLEAR.
+                    # This includes QRF_Red CH2 (RedMOT); leaving CH2 in TSB
+                    # prevents normal-mode power/frequency adjustments.
                     # =========================================================
-                    if not (
-                        self.device_name == "QRF_Red"
-                        and channel == 1
-                    ):
-                        self.dev.cmd(
-                            f'MODE,{channel+1},NSB'
-                        )
+                    self.dev.cmd(f'MODE,{channel+1},NSB')
 
 
                     # Keep RF signal enabled.
@@ -1774,18 +1879,7 @@ class MOGLabs_QRF_Worker(Worker):
                         and channel == 1
                     ):
 
-                        try:
-                            print(
-                                "REDMOT TABLE STATUS AFTER CLEANUP:",
-                                self.dev.ask(
-                                    "TABLE,STATUS,2"
-                                ),
-                            )
-                        except Exception as error:
-                            print(
-                                "REDMOT TABLE STATUS AFTER CLEANUP ERROR:",
-                                repr(error),
-                            )
+                        print("REDMOT MODE AFTER CLEANUP:", self.dev.ask("MODE,2"))
 
                         print(
                             "REDMOT OUTPUT STATUS AFTER CLEANUP:",
@@ -1807,21 +1901,13 @@ class MOGLabs_QRF_Worker(Worker):
                         f"channel {channel}: {repr(error)}"
                     )
 
-                    # Preserve existing fallback behaviour.
-                    #
-                    # Also avoid forcing RedMOT back to NSB
-                    # during this diagnostic.
-                    if not (
-                        self.device_name == "QRF_Red"
-                        and channel == 1
-                    ):
-                        self.dev.cmd(
-                            f'MODE,{channel+1},NSB'
-                        )
-
-                    self.dev.cmd(
-                        f'ON,{channel+1},SIG'
-                    )
+                    # Recover a table-mode channel before normal-mode updates.
+                    current_mode = self.dev.ask(f"MODE,{channel+1}").strip().upper()
+                    if current_mode == "TSB":
+                        self.dev.cmd(f'TABLE,CLEAR,{channel+1}')
+                    if current_mode != "NSB":
+                        self.dev.cmd(f'MODE,{channel+1},NSB')
+                    self.dev.cmd(f'ON,{channel+1},SIG')
 
 
             # Abort recovery resets channel 3,
@@ -1840,6 +1926,18 @@ class MOGLabs_QRF_Worker(Worker):
             print(
                 "Blue Imaging QRF: RF signal and amplifier ON between shots"
             )
+
+        # After the buffered shot CH1 should be editable in NSB mode
+        # and the Sisyphus light should remain off between shots.
+        if self.device_name == "QRF_Red" and self.dev is not None:
+            mode = self.dev.ask("MODE,1").strip().upper()
+            if mode == "TSB":
+                self.dev.cmd("TABLE,STOP,1")
+                self.dev.cmd("TABLE,CLEAR,1")
+                self.dev.cmd("MODE,1,NSB")
+            self.dev.cmd("OFF,1,SIG")
+            print("SISYPHUS CH1 AFTER SHOT MODE:", self.dev.ask("MODE,1"))
+            print("SISYPHUS CH1 AFTER SHOT STATUS:", self.dev.ask("STATUS,1"))
 
         self._set_qrf_phase('manual')
 

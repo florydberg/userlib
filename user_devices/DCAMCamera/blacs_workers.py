@@ -812,3 +812,30 @@ class DCAMCameraWorker(IMAQdxCameraWorker):
 
 
 
+
+
+# SHOT_TIMING_V3_BEGIN -- remove this block or restore .bak_SHOT_TIMING_V3 to undo.
+import time as _shot_timing_clock
+from functools import wraps as _shot_timing_wraps
+
+def _shot_timing_install_wrapper(cls, method):
+    original = getattr(cls, method)
+    @_shot_timing_wraps(original)
+    def measured(self, *args, **kwargs):
+        begin = _shot_timing_clock.perf_counter()
+        name = getattr(self, "device_name", cls.__name__)
+        print(f"SHOT_TIMING {name} {method} START wall={_shot_timing_clock.time():.6f}", flush=True)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            print(f"SHOT_TIMING {name} {method} END wall={_shot_timing_clock.time():.6f} duration_ms={1000*(_shot_timing_clock.perf_counter()-begin):.3f}", flush=True)
+    setattr(cls, method, measured)
+
+_shot_timing_install_wrapper(DCAMCameraWorker, "transition_to_buffered")
+_shot_timing_install_wrapper(DCAMCameraWorker, "transition_to_manual")
+_shot_timing_install_wrapper(DCAMCameraWorker, "save_images")
+if hasattr(DCAMCameraWorker, "_send_image_to_parent"):
+    _shot_timing_install_wrapper(DCAMCameraWorker, "_send_image_to_parent")
+_shot_timing_install_wrapper(DCAM_Camera, "stop_acquisition")
+_shot_timing_install_wrapper(DCAM_Camera, "configure_acquisition")
+# SHOT_TIMING_V3_END
