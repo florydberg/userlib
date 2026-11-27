@@ -20,6 +20,18 @@ ts=time.time()
 datetime.datetime.now()
 dt=datetime.datetime.now().date()
 
+
+PLOT_CROPPED_IMAGE = True
+
+CROP_X = 2700
+CROP_Y = 1087
+
+CROP_WIDTH = 120
+CROP_HEIGHT = 120
+
+CROP_VMIN = 0
+CROP_VMAX = None
+
 if True: #functions definition
     if True:  # Constants and Image Analysis  
         pixel_size = 4.6e-6  # meters per pixel (Orca magnified)
@@ -366,7 +378,46 @@ try:
 
         plt.xlabel(f"max at {np.max(FluoImag)}")
         plt.show()  
+                # ====================================================
+        # CROPPED ORCA IMAGE
+        # ====================================================
 
+        if PLOT_CROPPED_IMAGE and ROI == 'full':
+
+            xmin = max(0, CROP_X - CROP_WIDTH // 2)
+            xmax = min(FluoImag.shape[1], CROP_X + CROP_WIDTH // 2)
+
+            ymin = max(0, CROP_Y - CROP_HEIGHT // 2)
+            ymax = min(FluoImag.shape[0], CROP_Y + CROP_HEIGHT // 2)
+
+            cropped_image = FluoImag[ymin:ymax, xmin:xmax]
+
+            if cropped_image.size > 0:
+
+                fig = plt.figure(2, figsize=(10, 9))
+                fig.clear()
+                ax = fig.add_subplot(111)
+
+                im = ax.imshow(
+                    cropped_image,
+                    cmap='plasma',
+                    interpolation='nearest',
+                    vmin=CROP_VMIN,
+                    vmax=CROP_VMAX,
+                    extent=(xmin-0.5, xmax-0.5, ymax-0.5, ymin-0.5)
+                )
+
+                ax.set_title("ORCA Cropped Image")
+                ax.set_xlabel("Camera X (pixels)")
+                ax.set_ylabel("Camera Y (pixels)")
+
+                fig.colorbar(im, ax=ax, label="Camera counts")
+                fig.tight_layout()
+
+                if saving_plots:
+                    save_imag(plt, 'orca_cropped')
+
+                plt.show()
         Tray=6
         T1=[53,31]
         T2=[53,51]

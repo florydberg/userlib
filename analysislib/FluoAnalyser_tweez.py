@@ -33,27 +33,24 @@ from lyse import Run, data, path
 NROWS = 12
 NCOLS = 12
 
-X0 = 103
-Y0 = 91
+X0 = 63
+Y0 = 130
 
 DX = 9
 DY = 9
 
 TRAY = 3
-
-
 # ============================================================
 # BACKGROUND GRID — INDEPENDENT CONFIGURATION
 # ============================================================
-
 BG_NROWS = 10
 BG_NCOLS = 10
 
-BG_X0 = 10     # First background ROI x-coordinate
-BG_Y0 = 10     # First background ROI y-coordinate
+BG_X0 = 24
+BG_Y0 = 24
 
-BG_DX = 9      # Background ROI horizontal spacing
-BG_DY = 9      # Background ROI vertical spacing
+BG_DX = 9
+BG_DY = 9
 
 BG_COLOR = "blue"
 
@@ -80,14 +77,11 @@ MOSAIC_GAP = 2
 # True uses the first-shot background region for both images.
 USE_SAME_BACKGROUND_MASK = False
 
-BACKGROUND_CENTER = (130, 120)
+
+
+BACKGROUND_CENTER = (174, 174)
 BACKGROUND_RADIUS = 55
-
-# 10x10:
-BACKGROUND_CENTER = (154, 141)
-BACKGROUND_RADIUS = 47
 USE_SAME_BACKGROUND_MASK = True
-
 
 FIGURE_NAME = "Tweezer_analysis"
 
@@ -818,8 +812,17 @@ roi_sets = []
 labels = []
 
 with Run(path).open("r+") as shot:
+    # Save the ROI geometry used for this analysis.
+
     h5_open_time = time.perf_counter()
     save_result = make_fast_result_writer(shot)
+    save_result("roi_nrows", NROWS)
+    save_result("roi_ncols", NCOLS)
+    save_result("roi_x0", X0)
+    save_result("roi_y0", Y0)
+    save_result("roi_dx", DX)
+    save_result("roi_dy", DY)
+    save_result("roi_tray", TRAY)
 
     first_image = load_image(shot, "TweezFluo", n_loop)
 

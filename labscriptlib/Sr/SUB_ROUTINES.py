@@ -1730,7 +1730,8 @@ if True: # === MOTs ===
         G_dueD_MOT_Pow=GLOBALS['dueD_MOT_Pow']    
         G_Sisyphus_Pow=GLOBALS['SisyphusPrecool_Pow']
         G_Tweezers_Pow=GLOBALS['Tweezers_Pow']
-
+        G_UV_Pow=GLOBALS['UV_Pow']
+        #G_UV_Frq=GLOBALS['UV_Frq']
 
         # RedMOT.DDS.setfreq(tt, G_Red_MOT_Frq*1e3)  ##################### VERY VERY  BAD THINGS TO CIRCUMVENT DRIVER BUG  TODO: FIX removing 1e3or2 ask Andre #################
         # RedMOT.DDS.setamp(tt, G_Red_MOT_Pow*1e2)
@@ -1740,8 +1741,8 @@ if True: # === MOTs ===
          #   RedMOT_gate.go_low(tt+2*dt)
 
 
-        # ImagingBeam.DDS.setfreq(tt, G_Imaging_Frq*1e3)
-        # ImagingBeam.DDS.setamp(tt, G_Imaging_Pow*1e2)
+        UV.DDS.setamp(tt, G_UV_Pow*1e2)
+        #UV.DDS.setfreq(tt, G_UV_Frq*1e3)
 
         dueD_MOT.DDS.setfreq(tt, G_dueD_MOT_Frq*1e3)
         dueD_MOT.DDS.setamp(tt, G_dueD_MOT_Pow*1e2)

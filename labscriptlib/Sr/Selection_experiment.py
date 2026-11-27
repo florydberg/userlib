@@ -57,12 +57,10 @@ if True: ## Selects ##
             Orca_Camera.camera_attributes['SUBARRAY MODE'] = 2 ##add +=1ms to ORCA delay
 
         elif GLOBALS['Orca_ROI'] == 'mot':
-            ##add +=1ms to ORCA delay
-            Orca_Camera.camera_attributes['SUBARRAY HSIZE'] = 240 # 120*2
-            Orca_Camera.camera_attributes['SUBARRAY VSIZE'] = 240 # 120*2
-            Orca_Camera.camera_attributes['SUBARRAY HPOS'] =  1360 #1960
-            Orca_Camera.camera_attributes['SUBARRAY VPOS'] =  820 #840
-
+            Orca_Camera.camera_attributes['SUBARRAY HSIZE'] = 252
+            Orca_Camera.camera_attributes['SUBARRAY VSIZE'] = 252
+            Orca_Camera.camera_attributes['SUBARRAY HPOS'] = 2596
+            Orca_Camera.camera_attributes['SUBARRAY VPOS'] = 900
             Orca_Camera.camera_attributes['SUBARRAY MODE'] = 2
 
         elif GLOBALS['Orca_ROI'] == 'test':
@@ -163,7 +161,11 @@ t=set_CompCoils(t, "ON")
 MOT_Blue3D_Shutter_TTL(t, True)   
 # t+=dt +500*ms #+ Orca_preparation_time
 
-t+=dt +0*ms #set to 10 ms to check
+# Additional ORCA preparation time for Blue MOT-only experiments.
+if sel_mot_blue and not sel_mot_red and not sel_mot_red_sf and not sel_tweezer:
+    t += dt + 100*ms
+else:
+    t += dt
 
 # WAIT() sets data bit 30: select that bit as the stop trigger.
 # For this test, start immediately when BLACS starts the shot.
@@ -580,7 +582,14 @@ for i in range(0,GLOBALS['n_loop']):
 
         t+=GLOBALS['FluoImaging_duration'] # tweezer or MOT stays on during fluo imaging
 
-        t_ahead_fluoimag = GLOBALS['QuantizAxis_ramp_duration'] + GLOBALS['FluoImaging_duration'] + 10*dt # matches RedMot single freq duration comprehensive of delay introduced by the coils switch-off
+        #t_ahead_fluoimag = GLOBALS['QuantizAxis_ramp_duration'] + GLOBALS['FluoImaging_duration'] + 10*dt # matches RedMot single freq duration comprehensive of delay introduced by the coils switch-off
+        quant_axis_rewind = (
+            GLOBALS['QuantizAxis_ramp_duration']
+            if sel_mot_red and GLOBALS['QuantAxis']
+            else 0
+        )
+
+        t_ahead_fluoimag = quant_axis_rewind + GLOBALS['FluoImaging_duration'] + 10*dt
         #  GLOBALS['QuantizAxis_ramp_duration'] removed this because thisshouldnt be here as it is already set BEFORE with QuantAxis being set to TRUE, but either way, having it here only works if we are doing no lac -- Shawn
         t-=t_ahead_fluoimag ########### TIME MACHINE  ############################ for Fluorescence
 
@@ -737,18 +746,47 @@ for i in range(0,GLOBALS['n_loop']):
             Orca_Camera_trigger.go_low(t-andor_trigger_delay+100*usec)
             camera_readout = Andor_Camera_fluo_readout
 
+
         if 'orca' in sel_camera_fluo:
             if co:
-                Basler_Camera_extra_trigger.go_high(t-fluo_delay-1*msec) # Basler starts acquiring the image at the Falling edge of the trigger, we set it to be before the fluo pulse to make sure we acquire the whole pulse
+                Basler_Camera_extra_trigger.go_high(t-fluo_delay-1*msec)
                 Basler_Camera_extra_trigger.go_low(t-fluo_delay+dt)
-                exposure_duration = Orca_Camera.expose(t+4*msec-orca_trigger_delay-Orca_Labscript_delay,'TweezFluo', trigger_duration=10, saving=True)+orca_trigger_delay+Orca_Labscript_delay #+5 for sync with fluo
+
+                # ===== ORCA TIMING DIAGNOSTICS START =====
+                orca_trigger_time = t + 4*ms - orca_trigger_delay - Orca_Labscript_delay
+
+                print("\n===== ORCA TIMING =====")
+                print(f"Blue MOT: {sel_mot_blue}")
+                print(f"BB Red MOT: {sel_mot_red}")
+                print(f"SF Red MOT: {sel_mot_red_sf}")
+                print(f"QuantAxis: {GLOBALS['QuantAxis']}")
+                print(f"QuantAxis ramp: {GLOBALS['QuantizAxis_ramp_duration']/ms:.3f} ms")
+                print(f"Fluo start: {t/ms:.3f} ms")
+                print(f"ORCA trigger: {orca_trigger_time/ms:.3f} ms")
+                print(f"Time rewind: {t_ahead_fluoimag/ms:.3f} ms")
+                print(f"Exposure: {GLOBALS['FluoImaging_duration']/ms:.3f} ms")
+                print(f"TOF: {GLOBALS['TOF']/ms:.3f} ms")
+                print("=======================\n")
+                # ===== ORCA TIMING DIAGNOSTICS END =====
+
+                exposure_duration = Orca_Camera.expose(orca_trigger_time, 'TweezFluo', trigger_duration=10, saving=True)+orca_trigger_delay+Orca_Labscript_delay
+
             else:
                 exposure_duration = 100*usec
-                Orca_Camera_trigger.go_high(t-orca_trigger_delay) 
-                Orca_Camera_trigger.go_low(t-orca_trigger_delay + exposure_duration) 
+                Orca_Camera_trigger.go_high(t-orca_trigger_delay)
+                Orca_Camera_trigger.go_low(t-orca_trigger_delay+exposure_duration)
                 Basler_Camera_extra_trigger.go_high(t-500*usec)
                 Basler_Camera_extra_trigger.go_low(t+1*msec)
-            camera_readout=Orca_Camera_fluo_readout + exposure_duration
+
+            camera_readout = Orca_Camera_fluo_readout + exposure_duration
+
+            # else:
+            #     exposure_duration = 100*usec
+            #     Orca_Camera_trigger.go_high(t-orca_trigger_delay) 
+            #     Orca_Camera_trigger.go_low(t-orca_trigger_delay + exposure_duration) 
+            #     Basler_Camera_extra_trigger.go_high(t-500*usec)
+            #     Basler_Camera_extra_trigger.go_low(t+1*msec)
+            # camera_readout=Orca_Camera_fluo_readout + exposure_duration
 
         if 'basler_abs' in sel_camera_fluo:
             Basler_Camera_abs.expose(t-100*usec+5*usec,'Fluo', frametype='tiff')
@@ -951,11 +989,11 @@ for i in range(0,GLOBALS['n_loop']):
                 # Retains -33.52 dBm at 20 kHz from your current code.
                 lut_amplitude = np.array([
                     2*0.01445440,  #   5 kHz
-                    2*0.01022508,  #  10
-                    2*0.00887837,  #  15
-                    2*0.00831764,  #  20
-                    2*0.00821297,  #  25
-                    2*0.00822243,  #  30
+                    0.01022508,  #  10
+                    0.00887837,  #  15
+                    0.00831764,  #  20
+                    0.00821297,  #  25
+                    0.00822243,  #  30
                     0.00833201,  #  35
                     0.00859014,  #  40
                     0.00884606,  #  45

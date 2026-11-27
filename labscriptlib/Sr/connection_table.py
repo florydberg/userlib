@@ -166,9 +166,9 @@ if mb:
     ImagingBeam=QRF_DDS(name='ImagingBeam', parent_device=QRF_Blue, connection='channel 2', 
             table_mode=False, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 4})
     ImagingBeam_trigger=ImagingBeam_gate
-    # ImagingTweezBeam=QRF_DDS(name='ImagingTweezBeam', parent_device=QRF_Blue, connection='channel 3', #we arent using this. I used the channel for parametric heating -SS
-    #         table_mode=False, trigger_each_step=True, digital_gate={'device':DO0, 'connection': 3})
-    # ImagingTweezBeam_trigger=ImagingTweezBeam_gate
+    UV=QRF_DDS(name='UV', parent_device=QRF_Blue, connection='channel 3', #we arent using this. I used the channel for parametric heating -SS
+            table_mode=False, trigger_each_step=True, digital_gate={'device':DO2, 'connection': 14})
+    UV_trigger=UV_gate
 
 if mr:
     from user_devices.MOGlabsQRF.MOGLabs_QRF import MOGLabs_QRF, QRF_DDS

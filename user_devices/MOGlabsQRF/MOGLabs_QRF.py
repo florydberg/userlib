@@ -58,7 +58,7 @@ if True:
     # min/max RF frequency in MHz
     MIN_RF_FREQ     = 5.0
     MAX_RF_FREQ     = 250.0
-    DEFAULT_RF_FREQ = 20e+3
+    DEFAULT_RF_FREQ = 110e+3 # changed it to 110MHz for UV -SS
 
     # min/max RF amplitudes in dBm
     MIN_RF_AMP      = -50.0
