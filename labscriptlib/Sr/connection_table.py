@@ -12,7 +12,7 @@ cb_abs=1 #Camera Basler for Absorption
 cb_fluo=0 #Camera Basler for Fluorescence
 cb_extra=0 #extra basler on the objective
 co=1 #Camera Orca
-
+uv=0 #uv tennsy lock device
 ############################################################################################################### PULSE
 if p:
     from labscript_devices.PulseBlasterESRPro500 import PulseBlasterESRPro500
@@ -53,7 +53,7 @@ if f:
         DigitalOut(name='dueD_MOT_gate', parent_device=DO0, connection=str(1))
         DigitalOut(name='treD_MOT_gate', parent_device=DO0, connection=str(2))
         DigitalOut(name='ImagingBeam_gate', parent_device=DO0, connection=str(3))
-        DigitalOut(name='ImagingTweezBeam_gate', parent_device=DO0, connection=str(4))  #we arent using this. I used the channel for parametric heating -SS
+        #DigitalOut(name='ImagingTweezBeam_gate', parent_device=DO0, connection=str(4))  #we arent using this. I used the channel for parametric heating -SS
 
     DigitalOut(name='RF_switch_QRF_gate', parent_device=DO0, connection=str(3)) 
     DigitalOut(name='RF_switch_AWG_gate', parent_device=DO0, connection=str(10))
@@ -66,7 +66,7 @@ if f:
         DigitalOut(name='Basler_Camera_abs_trigger', parent_device=DO0, connection=str(8))  
     if not mr:
         DigitalOut(name='QRFRed_trigger', parent_device=DO0, connection=str(9))
-        DigitalOut(name='Free_Channel_gate', parent_device=DO0, connection=str(10)) #we arent using this. I used the channel for parametric heating -SS
+       # DigitalOut(name='Free_Channel_gate', parent_device=DO0, connection=str(10)) #we arent using this. I used the channel for parametric heating -SS
         DigitalOut(name='RedMOT_gate', parent_device=DO0, connection=str(11))
         DigitalOut(name='Tweezers_gate', parent_device=DO0, connection=str(12))
         DigitalOut(name='Sisyphus_gate', parent_device=DO0, connection=str(13))
@@ -527,6 +527,12 @@ if awg:
     Vertical=AWGOutput("Vertical", awg, "1", main_board, trigger_connection= 'awg_trigger', channel_amplitude = 2000)
     Horizontal=AWGOutput("Horizontal", awg, "0", main_board, trigger_connection = 'awg_trigger', channel_amplitude = 2000)
     # awg_end_flag = Trigger('awg_end_flag', awg, 'X0')  # X0 = multipurpose I/O line
+
+############################################################################################################### UV Teensy
+if uv:
+    from user_devices.AD9914Teensy.labscript_devices import AD9914Teensy #, AD9914TeensyChannel
+
+    uv_lock=AD9914Teensy(name='uv_lock', com_port='COM4', trigger_line= None)      # su Linux: '/dev/ttyACM0'
 
 ############################################################################################################### Wait Monitor
 if False:

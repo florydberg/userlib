@@ -14,6 +14,8 @@ import datetime, time
 import pandas as pd
 from scipy.special import erf
 import re
+from ntpath import basename
+from textwrap import fill
 
 ts=time.time()
 dt=datetime.datetime.now().date()
@@ -25,9 +27,105 @@ saturation_conversion=False
 saving_plots=True
 saving_location=True
 saving_data=True
-second_shot = 1
-third_shot = 1
+# None: detect from shot settings and saved results. False: hide this image.
+# True: require this image (raises an explanatory error if results are missing).
+second_shot = None
+third_shot = None
 MEAN_IMAGE = False
+
+# ---------------- Settings ----------------
+nbin = 150
+
+threshold_first = 220# Match FluoAnalyser_tweez.ATOM_THRESHOLD_FIRST
+upper_threshold_first = 2000  # Legacy window bound; not used for occupied fraction
+
+threshold_second = threshold_first  # Match FluoAnalyser_tweez.ATOM_THRESHOLD_SECOND
+upper_threshold_second = 2000  # Legacy window bound; not used for occupied fraction
+
+threshold_third = threshold_first  # Match FluoAnalyser_tweez.ATOM_THRESHOLD_THIRD
+upper_threshold_third = 2000  # Legacy window bound; not used for occupied fraction
+# ------------------------------------------
+
+
+def optional_image_results(analyser, shot_table, tweezer_indices,
+                           background_indices, suffix, setting, requested=None):
+    """Select only shots where this image was enabled and fully analyzed.
+
+    Disabled rows are masked, preventing stale HDF5 attributes from entering
+    histograms or paired survival. Missing results for an enabled image require
+    re-running the single-shot analyzer; they are never replaced with zeros.
+    """
+    if requested is False:
+        print(f"{setting}: disabled in histogram settings")
+        return None
+
+    columns = ([f"tw{i}_integral{suffix}" for i in tweezer_indices]
+               + [f"bg{i}_integral{suffix}" for i in background_indices])
+    present = [name for name in columns if name in analyser.columns]
+    try:
+        flags = shot_table[setting]
+    except KeyError:
+        # Older tables may omit globals: fall back to saved result availability.
+        enabled = pd.Series(True, index=analyser.index)
+        has_settings = False
+    else:
+        has_settings = True
+        if isinstance(flags, pd.DataFrame):
+            if flags.shape[1] != 1:
+                raise ValueError(f"Ambiguous {setting} columns in Lyse data.")
+            flags = flags.iloc[:, 0]
+
+        def as_bool(value):
+            if pd.isna(value):
+                return False
+            if isinstance(value, bytes):
+                value = value.decode()
+            if isinstance(value, str):
+                value = value.strip().lower()
+                if value in ("true", "1", "1.0"):
+                    return True
+                if value in ("false", "0", "0.0", ""):
+                    return False
+                raise ValueError(f"Unrecognized {setting} value: {value!r}")
+            if value not in (True, False, 0, 1):
+                raise ValueError(f"Unrecognized {setting} value: {value!r}")
+            return bool(value)
+
+        enabled = flags.map(as_bool).reindex(analyser.index, fill_value=False)
+
+    if not enabled.any() or (not has_settings and not present):
+        if requested is True:
+            raise ValueError(f"{setting} was required, but no analyzed image is available.")
+        print(f"{setting}: no enabled/analyzed image; skipping its histogram and survival")
+        return None
+
+    missing = [name for name in columns if name not in analyser.columns]
+    if missing:
+        raise ValueError(
+            f"{setting}: missing {len(missing)} result columns "
+            f"(for example {missing[0]}). This image is enabled in the shot "
+            "settings but its results are unavailable. Re-run FluoAnalyser_tweez "
+            "on the affected shots before running this histogram analyzer."
+        )
+
+    values = analyser.loc[:, columns].astype(float)
+    complete = pd.Series(np.isfinite(values.to_numpy()).all(axis=1),
+                         index=values.index)
+    incomplete = enabled & ~complete
+    if incomplete.any():
+        raise ValueError(
+            f"{setting}: {int(incomplete.sum())} enabled shots have incomplete "
+            "ROI results. Re-run FluoAnalyser_tweez on these shots."
+        )
+    selected = enabled & complete
+    if not selected.any():
+        if requested is True or has_settings:
+            raise ValueError(f"{setting}: no complete analyzed shots are available.")
+        print(f"{setting}: no finite results; skipping")
+        return None
+    print(f"{setting}: using {int(selected.sum())}/{len(selected)} shots")
+    return values.where(selected, axis=0)
+
 
 def saturation(dBm):
         Imag_beam_Power=140e-6/28*dBm #W   #TODO: update this value with the measure we have to take
@@ -176,7 +274,7 @@ def plot_individual_tweezer_histograms(
     analyser,
     bins,
 ):
-    """Plot first- and second-shot histograms for all 36 tweezers."""
+    """Plot first- and second-shot histograms for each detected tweezer."""
 
     ncols = min(10, math.ceil(math.sqrt(n_tweezer)))
     nrows = math.ceil(n_tweezer / ncols)
@@ -194,7 +292,7 @@ def plot_individual_tweezer_histograms(
     for ax in axes.flat[n_tweezer:]:
         ax.set_visible(False)
 
-    for tweezer, ax in enumerate(axes.flat, start=1):
+    for tweezer, ax in zip(range(1, n_tweezer + 1), axes.flat):
 
         first_values = finite_values(
             analyser[f"tw{tweezer}_integral"]
@@ -584,19 +682,24 @@ try:
     one_level_up = os.path.dirname(str(paths.iloc[-1]))
     two_levels_up = os.path.dirname(one_level_up)
 
-    date = os.path.basename(str(paths.iloc[0]))[:10]
-
-    shot_numbers = (
-        paths.str.extract(r"_(\d{4})_")[0]
-        .dropna()
-        .astype(int)
-        .unique()
+    # Read the acquisition prefix from each filename, independently of its folder.
+    source = paths.map(lambda path: basename(str(path))).str.extract(
+        r"^(?P<date>\d{4}-\d{2}-\d{2})_(?P<sequence>\d{4,})(?=_|\.|$)"
     )
-
-    shot_numbers = sorted(shot_numbers)
-
-    if len(shot_numbers) == 0:
-        raise ValueError("No shot numbers found in HDF5 filenames.")
+    parsed = source.dropna()
+    if parsed.empty:
+        raise ValueError("No acquisition dates and sequence numbers found in HDF5 filenames.")
+    date = parsed["date"].iloc[0]
+    shot_numbers = sorted(parsed["sequence"].astype(int).unique())
+    title_lines = []
+    for acquisition_date, group in parsed.groupby("date", sort=True):
+        sequence_ids = sorted(group["sequence"].unique(), key=int)
+        label = "Sequence" if len(sequence_ids) == 1 else "Sequences"
+        title_lines.append(fill(f"{acquisition_date} | {label} {', '.join(sequence_ids)}",
+                                width=110))
+    if len(parsed) != len(paths):
+        title_lines.append(f"Unparsed shot filenames ({len(paths) - len(parsed)})")
+    source_title = "\n".join(title_lines)
 
     if len(shot_numbers) == 1:
         shot_label = f"shot_{shot_numbers[0]:04d}"
@@ -605,22 +708,26 @@ try:
             f"{number:04d}" for number in shot_numbers
         )
 
-    # ---------------- Settings ----------------
-    nbin = 50
 
-    threshold_first = 200  # Match FluoAnalyser_tweez.ATOM_THRESHOLD_FIRST
-    upper_threshold_first = 2000  # Legacy window bound; not used for occupied fraction
-
-    threshold_second = 200  # Match FluoAnalyser_tweez.ATOM_THRESHOLD_SECOND
-    upper_threshold_second = 2000  # Legacy window bound; not used for occupied fraction
-
-    threshold_third = 200  # Match FluoAnalyser_tweez.ATOM_THRESHOLD_THIRD
-    upper_threshold_third = 2000  # Legacy window bound; not used for occupied fraction
-    # ------------------------------------------
 
     def finite_values(values):
         values = np.asarray(values, dtype=float).ravel()
         return values[np.isfinite(values)]
+
+    # Determine image availability before accessing optional result columns.
+    second_results = optional_image_results(
+        FluoAnalyser, df, tweezer_indices, background_indices,
+        "_2nd", "second_shot", second_shot,
+    )
+    third_results = optional_image_results(
+        FluoAnalyser, df, tweezer_indices, background_indices,
+        "_3rd", "third_shot", third_shot,
+    )
+    second_shot = second_results is not None
+    third_shot = third_results is not None
+    for optional_results in (second_results, third_results):
+        if optional_results is not None:
+            FluoAnalyser.loc[:, optional_results.columns] = optional_results
 
     # Extract all tweezers together.
     # Separate arrays prevent the second image overwriting the first.
@@ -728,47 +835,23 @@ try:
         # SURVIVAL PROBABILITY
         # ============================================================
 
-        total_atoms_second = 0
-        total_survived = 0
-
-        for ii in range(1, n_tweezer + 1):
-
-            first = np.asarray(
-                FluoAnalyser[f"tw{ii}_integral"],
-                dtype=float
-            )
-
-            second = np.asarray(
-                FluoAnalyser[f"tw{ii}_integral_2nd"],
-                dtype=float
-            )
-
-            third = np.asarray(
-                FluoAnalyser[f"tw{ii}_integral_3rd"],
-                dtype=float
-            )
-
-            # Consider only shots where both measurements exist
-            valid = np.isfinite(first) & np.isfinite(second) & np.isfinite(third)
-
-            first = first[valid]
-            second = second[valid]
-            third = third[valid]
-
-            # Atom present if counts > threshold
-            # atom_first = first > threshold_first
-            atom_second = second > threshold_second
-            atom_third = third > threshold_third
-
-            total_atoms_second += np.sum(atom_second)
-            total_survived += np.sum( atom_second & atom_third)
-
-        if total_atoms_second > 0:
-            survival_probability23 = total_survived / total_atoms_second
+        survival_probability23 = np.nan
+        if second_shot:
+            total_atoms_second = 0
+            total_survived = 0
+            for ii in tweezer_indices:
+                second = np.asarray(FluoAnalyser[f"tw{ii}_integral_2nd"], dtype=float)
+                third = np.asarray(FluoAnalyser[f"tw{ii}_integral_3rd"], dtype=float)
+                valid = np.isfinite(second) & np.isfinite(third)
+                atom_second = second[valid] > threshold_second
+                atom_third = third[valid] > threshold_third
+                total_atoms_second += np.sum(atom_second)
+                total_survived += np.sum(atom_second & atom_third)
+            if total_atoms_second > 0:
+                survival_probability23 = total_survived / total_atoms_second
+            print(f"Survival probability 2-3= {survival_probability23:.4f}")
         else:
-            survival_probability23 = np.nan
-
-        print(f"Survival probability 2-3= {survival_probability23:.4f}")
+            print("Survival probability 2-3 unavailable: no second-image results.")
 
         images.append(
             (
@@ -946,11 +1029,8 @@ try:
                     )
                 )
 
-    if saving_location:
-        fig.suptitle(one_level_up, fontsize=12)
-        fig.tight_layout(rect=(0, 0, 1, 0.94))
-    else:
-        fig.tight_layout()
+    fig.suptitle(source_title, fontsize=12)
+    fig.tight_layout()
 
     # Save using acquisition date and shot numbers.
 

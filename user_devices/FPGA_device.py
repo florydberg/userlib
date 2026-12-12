@@ -3516,6 +3516,37 @@ class FPGA_Worker(Worker):
         with h5py.File(hdf5file,'r') as hdf5_file:
             group = hdf5_file['devices/%s'%(device_name)]
             data = group['%s_matrix'%device_name][:] # TODO: is the copy here needed?
+            save_print(
+                "FPGA_UPLOAD_DEBUG:",
+                device_name,
+                "shot =", hdf5file,
+                "rows =", len(data),
+            )
+
+            # Decode DO0/address 0x04, channel 11: RedMOT trigger.
+            previous_level = None
+
+            for row in data:
+                word = int(row[1])  # Rack 0
+
+                if word & BIT_NOP_SH:
+                    continue
+
+                address = (word >> ADDR_SHIFT) & ADDR_MASK
+                if address != 0x04:
+                    continue
+
+                level = (word >> 11) & 1
+
+                if previous_level is None or level != previous_level:
+                    save_print(
+                        "FPGA_UPLOAD_DEBUG: RedMOT",
+                        "tick =", int(row[0]),
+                        "level =", level,
+                        "word = 0x%08x" % word,
+                    )
+
+                previous_level = level
             #print(data)
             #print(data.shape)
 

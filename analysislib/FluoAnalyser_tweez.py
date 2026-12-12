@@ -30,11 +30,12 @@ from lyse import Run, data, path
 # TWEEZER GRID
 # ============================================================
 
-NROWS = 12
-NCOLS = 12
+NROWS = 10
+NCOLS = 10
 
-X0 = 63
-Y0 = 130
+X0 = 65
+Y0 = 138
+
 
 DX = 9
 DY = 9
@@ -63,9 +64,9 @@ PLOT_RAW_IMAGE = False
 PLOT_BACKGROUND_MASK = False
 SAVE_PLOT = False
 SAVE_SCRIPT = True
-ATOM_THRESHOLD_FIRST = 200.0
-ATOM_THRESHOLD_SECOND = 200.0
-ATOM_THRESHOLD_THIRD = 200.0
+ATOM_THRESHOLD_FIRST =160.0
+ATOM_THRESHOLD_SECOND = ATOM_THRESHOLD_FIRST
+ATOM_THRESHOLD_THIRD = ATOM_THRESHOLD_FIRST
 
 # One common intensity scale for every panel.
 VMIN = 0

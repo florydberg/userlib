@@ -84,16 +84,43 @@ DEFAULTS = {
 #   "Analysis_Metric": "fluorescence",
 #   "Analysis_Survival_Pair": "2->3",
 #   "Analysis_Fit": "gaussian_loss",
+#     For 1D survival scans, prints a valley_array in tweezer-number order.
 #   "Analysis_Save_Plots": False, "Analysis_Save_CSV": False,
 #   "Analysis_X_Param": "SisyphusImg_Pow", "Analysis_X_Unit": "dBm",
 #   "Analysis_Scan_Mode": "2D", "Analysis_Y_Param": "Other_Scanned_Global",
 # NOTE: Changing an axis does NOT automatically fix unplotted scan dimensions.
 # Use Analysis_Extra_Scan_Params / Analysis_Fixed_Values if required.
 LYSE_OVERRIDES = {
-    "Analysis_Average_Array": False,
-    "Analysis_Average_Orca_Image": True,
-    "Analysis_Images": "1",
+    'Analysis_Enable': True,
+    'Analysis_Scan_Mode': '1D',
+    'Analysis_X_Param': 'RR_oscillation_hold',
+    'Analysis_Y_Param': 'SisyphusMJ1_SetPoint',
+    'Analysis_Series_Param': '',
+    'Analysis_Extra_Scan_Params': '',
+    'Analysis_Fixed_Values': '',
+    'Analysis_X_Scale': '1.0',
+    'Analysis_Y_Scale': '1.0',
+    'Analysis_Series_Scale': '1.0',
+    'Analysis_X_Unit': 'MHz',
+    'Analysis_Y_Unit': 'V',
+    'Analysis_Series_Unit': '',
+    'Analysis_Metric': 'survival',
+    'Analysis_Survival_Pair': '1->2',
+    'Analysis_Images': '1,2',
+    'Analysis_ROI_Set': 'all',
+    'Analysis_ROIs': '',
+    'Analysis_Per_Tweezer': False,
+    'Analysis_Tweezers_To_Plot': '',
+    'Analysis_Fit': 'none',
+    'Analysis_Fit_X_Min': '',
+    'Analysis_Fit_X_Max': '',
+    'Analysis_Plot_Name': 'Scan analysis',
+    'Analysis_Save_Plots': False,
+    'Analysis_Save_CSV': False,
+    'Analysis_Average_Array': False,
+    'Analysis_Average_Orca_Image': False,
 }
+
 IMAGE_SUFFIX = {1: "", 2: "_2nd", 3: "_3rd"}
 VALID_FITS = {"none", "gaussian_loss", "gaussian_peak", "asymmetric_gaussian_peak", "sigmoid", "exponential_decay"}
 
@@ -277,10 +304,19 @@ def read_settings(row: pd.Series) -> Settings:
     if not metrics or any(m not in {"survival", "fluorescence", "occupancy"} for m in metrics):
         raise ValueError("Analysis_Metric: survival, fluorescence, occupancy, all or comma-separated metrics")
     pair_raw = string(g("Analysis_Survival_Pair")).replace(" ", "").lower()
-    pair_map = {"1->2": ((1, 2),), "2->3": ((2, 3),),
-                "both": ((1, 2), (2, 3))}
+    pair_map = {
+        "1->2": ((1, 2),),
+        "2->3": ((2, 3),),
+        "1->3": ((1, 3),),
+        "both": ((1, 2), (2, 3)),
+        "all": ((1, 2), (2, 3), (1, 3))
+    }
+
     if pair_raw not in pair_map:
-        raise ValueError("Analysis_Survival_Pair must be '1->2', '2->3', or 'both'")
+        raise ValueError(
+            "Analysis_Survival_Pair must be '1->2', '2->3', "
+            "'1->3', 'both', or 'all'"
+        )
     images = tuple(int(s) for s in comma_names(g("Analysis_Images")))
     if not images or any(i not in IMAGE_SUFFIX for i in images):
         raise ValueError("Analysis_Images must contain 1, 2 and/or 3")
@@ -329,7 +365,8 @@ def effective_settings(last_shot: pd.Series, overrides: dict | None = None) -> S
     values = {name: get_setting(last_shot, name) for name in DEFAULTS}
     values.update(overrides)
     if overrides:
-        print(f"Lyse postprocessing overrides: {overrides}")
+        pass
+       # print(f"Lyse postprocessing overrides: {overrides}")
     return read_settings(pd.Series(values))
 
 
@@ -492,6 +529,10 @@ def make_survival_data(base: pd.DataFrame, valid_scan: np.ndarray,
     data["n_initial"] = n_initial
     data["n_survived"] = n_survived
     data = data.loc[valid_scan & (n_initial > 0)].copy()
+    print("Total shots:", len(data))
+    print("Valid scan shots:", np.sum(valid_scan))
+    print("Shots with valid initial atoms:", np.sum(n_initial > 0))
+    print("Shots used for survival:", np.sum(valid_scan & (n_initial > 0)))
     return data
 
 
@@ -778,7 +819,7 @@ def plot_metric(manager: PlotManager, settings: Settings, table: pd.DataFrame,
             ax.set_ylabel(axis_label(settings.y, settings.y_unit))
             for row_i in range(data.shape[0]):
                 for col_i in range(data.shape[1]):
-                    if np.isfinite(data[row_i, col_i]) and data.size <= 200:
+                    if np.isfinite(data[row_i, col_i]):
                         ax.text(col_i, row_i, f"{data[row_i, col_i]:.3f}" if metric != "fluorescence"
                                 else f"{data[row_i, col_i]:.1f}", ha="center", va="center",
                                 fontsize=8, color="white" if data[row_i, col_i] > np.nanmean(data) else "black")
@@ -795,8 +836,11 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
         print("Individual tweezer survival curves require Analysis_Scan_Mode='1D'; skipping")
         return
     chosen = plotted_rois(settings, rois)
-    fig = manager.figure(f"survival_{pair_name}_per_tweezer", figsize=(12, 7))
-    ax = fig.add_subplot(111)
+    if settings.per_tweezer:
+        fig = manager.figure(f"survival_{pair_name}_per_tweezer", figsize=(12, 7))
+        ax = fig.add_subplot(111)
+    else:
+        ax = None
     for roi in chosen:
         j = rois.index(roi)
         series = make_survival_data(base, valid, initial[:, [j]], final[:, [j]],
@@ -816,13 +860,16 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
             x = points[settings.x].to_numpy(dtype=float)
             y = points["survival"].to_numpy(dtype=float)
             err = points["sem"].to_numpy(dtype=float)
-            label = f"TW {roi}" + (f"; {settings.series}={series_val:g}" if series_val is not None else "")
-            handle = ax.errorbar(x, y, yerr=err, fmt="o-", capsize=2,
-                                 markersize=3, linewidth=1, label=label)
             fitted = fit_curve(x, y, err, settings.fit, settings.fit_x_min,
                                settings.fit_x_max, points["n_initial"], points["n_survived"])
             manager.record_fit(fitted, "survival", pair_name, roi=roi, series=series_val)
-            draw_fit(ax, x, fitted, handle[0].get_color())
+            if ax is not None:
+                label = f"TW {roi}" + (f"; {settings.series}={series_val:g}" if series_val is not None else "")
+                handle = ax.errorbar(x, y, yerr=err, fmt="o-", capsize=2,
+                                     markersize=3, linewidth=1, label=label)
+                draw_fit(ax, x, fitted, handle[0].get_color())
+    if ax is None:
+        return
     ax.set_xlabel(axis_label(settings.x, settings.x_unit))
     ax.set_ylabel(f"P(image {pair_name[-1]} occupied | image {pair_name[0]} occupied)")
     ax.set_ylim(-0.05, 1.05)
@@ -832,6 +879,27 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
         ax.legend(ncol=4, fontsize=7, loc="upper center", bbox_to_anchor=(0.5, -0.12))
     fig.tight_layout()
     fig.subplots_adjust(bottom=0.20)
+
+
+def print_loss_valley_arrays(manager: PlotManager, pair_name: str, series_values, n_rois: int):
+    """Print fitted centers in the original global units, indexed by tweezer ID."""
+    settings = manager.settings
+    arrays = {value: np.full(n_rois, np.nan) for value in series_values}
+    for row in manager.fits:
+        if (row["metric"] == "survival" and row["model"] == "gaussian_loss"
+                and row["image_pair_or_number"] == pair_name and row["roi"] is not None):
+            arrays[row["series"]][row["roi"] - 1] = row["center"] / settings.x_scale
+
+    for series_value, valley_array in arrays.items():
+        if settings.series:
+            print(f"Image {pair_name}, {settings.series}={float(series_value)!r} {settings.series_unit}".rstrip())
+        elif len(settings.pairs) > 1:
+            print(f"Image {pair_name}")
+        values = ", ".join(
+            repr(float(value)) if np.isfinite(value) else "np.nan"
+            for value in valley_array
+        )
+        print(f"\nvalley_array = np.array([{values}])")
 
 
 def plot_per_tweezer_metric(manager, settings, grouped, rois, image, fixed, metric):
@@ -1180,6 +1248,7 @@ def run_analysis(df: pd.DataFrame, analyser: pd.DataFrame, settings: Settings,
         for image in settings.images:
             plot_average_array(manager, settings, analyser, valid, image, fixed)
     if "survival" in settings.metrics:
+        print_valleys = settings.mode == "1d" and settings.fit == "gaussian_loss"
         for initial_image, final_image in settings.pairs:
             pair_name = f"{initial_image}->{final_image}"
             optional = len(settings.pairs) > 1 and final_image == 3
@@ -1196,9 +1265,12 @@ def run_analysis(df: pd.DataFrame, analyser: pd.DataFrame, settings: Settings,
                             f"P(image {final_image} occupied | image {initial_image} occupied)",
                             "survival", "sem", f"Survival {pair_name}",
                             f"survival_{initial_image}_to_{final_image}", fixed)
-            if settings.per_tweezer and not grouped.empty:
+            if (settings.per_tweezer or print_valleys) and not grouped.empty:
                 plot_per_tweezer_survival(manager, settings, base, valid, initial,
                                           final, rois, pair_name, fixed)
+            if print_valleys:
+                series_values = np.unique(base.loc[valid, settings.series]) if settings.series else [None]
+                print_loss_valley_arrays(manager, pair_name, series_values, n_rois)
 
     for image in settings.images:
         if "fluorescence" in settings.metrics:
@@ -1271,8 +1343,9 @@ def save_outputs(manager: PlotManager, paths: pd.Series):
             pd.DataFrame(manager.fits).to_csv(path, index=False)
             print(f"Saved fit parameters: {path}")
     if manager.fits:
-        print("\nFIT RESULTS:")
-        print(pd.DataFrame(manager.fits).to_string(index=False))
+        pass
+      #  print("\nFIT RESULTS:")
+       # print(pd.DataFrame(manager.fits).to_string(index=False))
 
 
 def analyze_dataframe(dataframe: pd.DataFrame, display: bool = True) -> PlotManager | None:

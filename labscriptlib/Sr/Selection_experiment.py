@@ -163,7 +163,7 @@ MOT_Blue3D_Shutter_TTL(t, True)
 
 # Additional ORCA preparation time for Blue MOT-only experiments.
 if sel_mot_blue and not sel_mot_red and not sel_mot_red_sf and not sel_tweezer:
-    t += dt + 100*ms
+    t += dt + 50*ms
 else:
     t += dt
 
@@ -180,6 +180,8 @@ else:
 
 # # Monitor WAIT on the physical out_0 connector.
 # main_board.set_ctrl_out({'output 0': ('fixed', 'high level')})
+
+t+= GLOBALS["start_buffering_time"]
 if sel_tweezer:
     # Keep the shutter closed during the existing PID preparation.
     t+=dt
@@ -229,7 +231,8 @@ for i in range(0,GLOBALS['n_loop']):
 
     t+=5*dt
     COILScomp_SwitchON_TTL(t, True)
-    set_CompCoils(t+5*us, "ON")  
+    print(f"CompCoils Z update: {(t+10*us+2*dt)/ms:.6f} ms")
+    set_CompCoils(t+5*us, "ON")
     # MOT_Red3D_Switch_TTL(t, True)      #Global rf switch. obsolete
     t+=dt
     Tweezers_AOM_TTL(t, True) #TODO: fix awg trigger
@@ -363,7 +366,8 @@ for i in range(0,GLOBALS['n_loop']):
         # if GLOBALS['blow_atoms']:
         #     set_CompCoils_QuantizationAxis(t+dt+dt, "ON", GLOBALS['QuantizAxis_ramp_duration'], v_step_size=0.01)
 
-        if GLOBALS['QuantAxis']: 
+        if GLOBALS['QuantAxis']:
+            t += 10*dt
             t += set_CompCoils_QuantizationAxis(t+dt, "ON", GLOBALS['QuantizAxis_ramp_duration'])
             if sel_tweezer:
                 t+=15*msec
@@ -617,37 +621,22 @@ for i in range(0,GLOBALS['n_loop']):
                 print(f"Start imaging Sisyphus: {t} us")
 
                 Setpoint_Sisyphus.constant(t, SISYPHUS_IMG_SETPOINT_V)
-                NEW_TABLE_LINE('Sisyphus', t + 2*dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*GLOBALS['SisyphusImg_Frq'])/1e6, SISYPHUS_QRF_POWER_DBM, GLOBALS['FluoImaging_duration'])
+                #NEW_TABLE_LINE('Sisyphus', t + 2*dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*GLOBALS['SisyphusImg_Frq'])/1e6, SISYPHUS_QRF_POWER_DBM, GLOBALS['FluoImaging_duration'])
+                imaging_red_freq = (GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq"]) / 1e6
+
+                if not (GLOBALS["MJ1_Spectroscopy"] or GLOBALS.get("RR_oscillation", False)):
+                    NEW_TABLE_LINE("Sisyphus", t + 2*dt, imaging_red_freq, SISYPHUS_QRF_POWER_DBM, GLOBALS["FluoImaging_duration"])
+                elif not GLOBALS["FluoCoolingPulsing"]:
+                    NEW_TABLE_LINE("Sisyphus", t + 2*dt, imaging_red_freq, SISYPHUS_QRF_POWER_DBM)
 
                 if not GLOBALS["LAC"]:
                     first_imaging_start = t
 
-                    # The PID was already allowed to settle at ImagingFluo_SetPoint
-                    # during holdTime_fluoImg.
+                    PID_blue_HOLD_TTL(first_imaging_start - shutter_time_open - aom_dark_before_shutter - pid_hold_before_aom_off, True)
 
-                    # Freeze the settled PID output.
-                    PID_blue_HOLD_TTL(
-                        first_imaging_start
-                        - shutter_time_open
-                        - aom_dark_before_shutter
-                        - pid_hold_before_aom_off,
-                        True,
-                    )
+                    BlueImaging_AOM_TTL(first_imaging_start - shutter_time_open - aom_dark_before_shutter, False)
 
-                    # Wait 100 us after engaging HOLD, then turn off the AOM.
-                    BlueImaging_AOM_TTL(
-                        first_imaging_start
-                        - shutter_time_open
-                        - aom_dark_before_shutter,
-                        False,
-                    )
-
-                    # Start opening the shutter 2 us after AOM-off.
-                    # It should be fully open at first_imaging_start.
-                    Shutter_ImagingBlue_TTL(
-                        first_imaging_start - shutter_time_open+dt,
-                        False,
-                    )
+                    Shutter_ImagingBlue_TTL(first_imaging_start - shutter_time_open + dt, False)
 
                 while tt-t < GLOBALS['FluoImaging_duration'] - dt/2: #dt/2 added for floating point tolerance
 
@@ -672,7 +661,7 @@ for i in range(0,GLOBALS['n_loop']):
 
                # TABLE_MODE_OFF('Sisyphus', tt)  #solution that turns off Sisyphus beam
                 # End 6x6 cooling immediately after Image 1
-                if GLOBALS["rearrangement"]:
+                if GLOBALS["rearrangement"] or ((GLOBALS["MJ1_Spectroscopy"] or GLOBALS.get("RR_oscillation", False)) and not GLOBALS["FluoCoolingPulsing"]):
                     first_sisyphus_off = tt + dt
                     TABLE_MODE_OFF("Sisyphus", first_sisyphus_off)
 
@@ -753,7 +742,7 @@ for i in range(0,GLOBALS['n_loop']):
                 Basler_Camera_extra_trigger.go_low(t-fluo_delay+dt)
 
                 # ===== ORCA TIMING DIAGNOSTICS START =====
-                orca_trigger_time = t + 4*ms - orca_trigger_delay - Orca_Labscript_delay
+                orca_trigger_time = t + 4*ms - orca_trigger_delay - Orca_Labscript_delay+10*ms  ###10 ms delay to avoid scattered light from atoms that are not in the tweezers to be recorded by the camera
 
                 print("\n===== ORCA TIMING =====")
                 print(f"Blue MOT: {sel_mot_blue}")
@@ -928,12 +917,439 @@ for i in range(0,GLOBALS['n_loop']):
     # -> Image 2
     # ============================================================
 
+    # ========================================================
+    # MJ1 SPECTROSCOPY BETWEEN IMAGE 2 AND IMAGE 3
+    # ========================================================
+
+    if GLOBALS["MJ1_Spectroscopy"]:
+
+        heating_duration = GLOBALS["MJ1_461Heating_duration"]
+        cooling_duration = GLOBALS["MJ1_Spectroscopy_duration"]
+        release_duration = GLOBALS["MJ1_Recap_Release_duration"] if GLOBALS["release_recapture"] else 0.0
+
+        if not (
+            sel_fluo_image
+            and sel_tweezer
+            and sel_imaging_beam == "abs"
+        ):
+            raise ValueError(
+                "MJ1 spectroscopy requires tweezer fluorescence imaging."
+            )
+
+        if GLOBALS["MJ0_Spectroscopy"]:
+            raise ValueError(
+                "MJ0_Spectroscopy and MJ1_Spectroscopy "
+                "cannot both be True."
+            )
+
+        if heating_duration <= 0:
+            raise ValueError("MJ1 heating duration must be positive.")
+
+        if cooling_duration <= 0:
+            raise ValueError("MJ1 cooling duration must be positive.")
+
+        if GLOBALS["release_recapture"] and release_duration <= 0:
+            raise ValueError("MJ1 release duration must be positive.")
+
+        # ----------------------------------------------------
+        # Start after Image 2 and its blue PID relock.
+        #
+        # tt is the end of Image 2's relock sequence.
+        # ----------------------------------------------------
+
+        mj1_cursor = first_image_sequence_end + 10*dt
+        # # ====================================================
+        # # 1. FIXED 461 nm HEATING
+        # # ====================================================
+
+        # # Open blue imaging shutter.
+        # Shutter_ImagingBlue_TTL(mj1_cursor, False)
+
+        # mj1_heating_start = mj1_cursor + shutter_time_open
+
+        # # Apply heating pulse.
+        # BlueImaging_AOM_TTL(mj1_heating_start, False)
+
+        # mj1_heating_end = mj1_heating_start + heating_duration
+
+        # # End heating pulse.
+        # BlueImaging_AOM_TTL(mj1_heating_end, False)
+
+        # # Close blue imaging shutter.
+        # mj1_cursor = mj1_heating_end + aom_dark_before_shutter
+
+        # Shutter_ImagingBlue_TTL(mj1_cursor, False)
+
+        # mj1_cursor += shutter_time_close + 2*dt
+
+        # ====================================================
+        # 2. SCANNED 689 nm MJ1 COOLING
+        # ====================================================
+
+        mj1_cooling_start = mj1_cursor
+
+        Setpoint_Sisyphus.constant(mj1_cooling_start, SISYPHUS_MJ1_SETPOINT_V)
+        actual_mj1_cooling_duration = NEW_TABLE_LINE("Sisyphus", mj1_cooling_start + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusMJ1_Freq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM, cooling_duration)
+
+        mj1_cooling_end = mj1_cooling_start + 2*dt + actual_mj1_cooling_duration
+
+        mj1_cursor = mj1_cooling_end + dt
+
+        # Turn off MJ1 cooling.
+        TABLE_MODE_OFF("Sisyphus", mj1_cursor)
+
+        mj1_cursor += 2*dt
+
+        # ====================================================
+        # 3. TWEEZER RELEASE AND RECAPTURE
+        #    WITH PID SAMPLE-AND-HOLD
+        # ====================================================
+        if GLOBALS["release_recapture"]:
+            tweez_hold_margin = max(100*usec, 2*dt)
+            mj1_release_start = mj1_cursor
+            PID_Tweez_HOLD_TTL(mj1_release_start, True)
+
+            mj1_tweezer_off = mj1_release_start + tweez_hold_margin
+            Tweezers_AOM_TTL(mj1_tweezer_off, False)
+
+            mj1_recapture_time = mj1_tweezer_off + release_duration
+            Tweezers_AOM_TTL(mj1_recapture_time, True)
+
+            mj1_feedback_resume = mj1_recapture_time + tweez_hold_margin
+            PID_Tweez_HOLD_TTL(mj1_feedback_resume, False)
+            mj1_cursor = mj1_feedback_resume + 2*dt
+
+        # ====================================================
+        # 4. RESTORE NORMAL SISYPHUS COOLING
+        # ====================================================
+
+        # Setpoint_Sisyphus.constant(mj1_cursor, SISYPHUS_IMG_SETPOINT_V)
+        # NEW_TABLE_LINE("Sisyphus", mj1_cursor + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM)
+
+        mj1_end = mj1_cursor + 2*dt
+
+        t = max(t, mj1_end)
+
+        print(
+            f"MJ1 spectroscopy between Images 2 and 3 completed. "
+            f"Release: {release_duration/usec:.3f} us"
+        )
 
     if GLOBALS['second_shot']:
-        
+    
         t += dt
 
-        if GLOBALS["Parametric_heating"]:
+        # ========================================================
+        # DOUBLE RELEASE AND RECAPTURE - TRAP FREQUENCY
+        #
+        # Image 1
+        # -> Sisyphus precooling
+        # -> Sisyphus OFF
+        # -> Tweezer PID HOLD
+        # -> First release
+        # -> Trapped evolution (scanned)
+        # -> Second release
+        # -> Recapture
+        # -> Resume PID feedback
+        # -> Restore Sisyphus imaging cooling
+        # -> Image 2
+        # ========================================================
+
+        if GLOBALS.get("RR_oscillation", False):
+
+            # ----------------------------------------------------
+            # Validate experimental configuration
+            # ----------------------------------------------------
+
+            if not (
+                sel_tweezer
+                and sel_fluo_image
+                and sel_imaging_beam == "abs"
+                and not sel_abs_image
+            ):
+                raise ValueError(
+                    "RR oscillation requires tweezer "
+                    "fluorescence imaging."
+                )
+
+            if (
+                GLOBALS["Parametric_heating"]
+                or GLOBALS["MJ0_Spectroscopy"]
+                or GLOBALS["MJ1_Spectroscopy"]
+                or GLOBALS["release_recapture"]
+                or GLOBALS["rearrangement"]
+                or GLOBALS["third_shot"]
+            ):
+                raise ValueError(
+                    "Disable other experimental modes "
+                    "when using RR_oscillation."
+                )
+
+            # ----------------------------------------------------
+            # Experimental parameters
+            # ----------------------------------------------------
+
+            tau1 = float(
+                GLOBALS["RR_oscillation_release_1"]
+            )
+
+            tau2 = float(
+                GLOBALS["RR_oscillation_release_2"]
+            )
+
+            hold = float(
+                GLOBALS["RR_oscillation_hold"]
+            )
+
+            precool_duration = float(
+                GLOBALS["SisyphusPreRelease_duration"]
+            )
+
+            if not all(
+                math.isfinite(x) and x >= 2*dt
+                for x in (tau1, tau2, hold)
+            ):
+                raise ValueError(
+                    "RR durations must be finite "
+                    "and at least 2*dt."
+                )
+
+            if (
+                not math.isfinite(precool_duration)
+                or precool_duration < 0
+            ):
+                raise ValueError(
+                    "Invalid RR precooling duration."
+                )
+
+            tweez_hold_margin = max(100*usec, 2*dt)
+
+            # Preserve original Image 2 timing reference.
+            second_image_base_t = t
+
+            # Start after Image 1 and blue PID relock.
+            cursor = first_image_sequence_end + 10*dt
+
+            # ====================================================
+            # 1. SISYPHUS PRECOOLING
+            #
+            # Tweezers ON.
+            # Tweezer PID feedback ACTIVE.
+            # Blue imaging light OFF.
+            # ====================================================
+
+            if precool_duration > 0:
+                precool_start = cursor
+
+                Setpoint_Sisyphus.constant(
+                    precool_start,
+                    SISYPHUS_PRECOOL_SETPOINT_V
+                )
+
+                actual_precool_duration = NEW_TABLE_LINE(
+                    "Sisyphus",
+                    precool_start + 2*dt,
+                    (
+                        GLOBALS["Red_MOT_Frq_fin"]
+                        + 0.5*GLOBALS["SisyphusPrecool_Frq"]
+                    ) / 1e6,
+                    SISYPHUS_QRF_POWER_DBM,
+                    precool_duration
+                )
+
+                precool_end = (
+                    precool_start
+                    + 2*dt
+                    + actual_precool_duration
+                )
+
+                cursor = precool_end + dt
+                TABLE_MODE_OFF("Sisyphus", cursor)
+                cursor += 2*dt
+
+            # If precooling is disabled, Sisyphus is
+            # already OFF from the end of Image 1.
+
+            # ====================================================
+            # 2. FREEZE TWEEZER PID
+            # ====================================================
+
+            pid_hold_start = cursor
+
+            PID_Tweez_HOLD_TTL(cursor, True)
+
+            # Allow sample-and-hold to engage.
+            cursor += tweez_hold_margin
+
+            # ====================================================
+            # 3. FIRST RELEASE
+            # ====================================================
+
+            off1 = cursor
+
+            Tweezers_AOM_TTL(off1, False)
+
+            cursor += tau1
+
+            # ====================================================
+            # 4. FIRST RECAPTURE
+            # ====================================================
+
+            on1 = cursor
+
+            Tweezers_AOM_TTL(on1, True)
+
+            # PID remains in HOLD.
+            # Sisyphus remains OFF.
+            #
+            # Atoms evolve inside the trapping potential.
+            # This is the scanned duration.
+
+            cursor += hold
+
+            # ====================================================
+            # 5. SECOND RELEASE
+            # ====================================================
+
+            off2 = cursor
+
+            Tweezers_AOM_TTL(off2, False)
+
+            cursor += tau2
+
+            # ====================================================
+            # 6. SECOND RECAPTURE
+            # ====================================================
+
+            on2 = cursor
+
+            Tweezers_AOM_TTL(on2, True)
+
+            # Allow optical power to recover before
+            # reactivating PID feedback.
+
+            cursor += tweez_hold_margin
+
+            # ====================================================
+            # 7. RESTORE TWEEZER PID FEEDBACK
+            # ====================================================
+
+            feedback_resume = cursor
+
+            PID_Tweez_HOLD_TTL(feedback_resume, False)
+
+            cursor += 2*dt
+
+            rr_oscillation_end = cursor
+
+            t = max(t, rr_oscillation_end)
+
+            # ====================================================
+            # 8. SCHEDULE IMAGE 2
+            # ====================================================
+
+            preparation_lead = max(
+                shutter_time_open
+                + aom_dark_before_shutter
+                + pid_hold_before_aom_off,
+
+                orca_trigger_delay
+                + Orca_Labscript_delay
+                - 4*ms,
+            )
+
+            # Preserve original Image 2 timing.
+
+            tt = (
+                second_image_base_t
+                - Orca_Camera_fluo_readout
+                - GLOBALS["FluoImaging_duration"]
+                - orca_trigger_delay
+                - Orca_Labscript_delay
+                + 100*ms
+            )
+
+            tt += GLOBALS["holdTime_between_images_1_2"]
+
+            # Image 2 preparation must not begin before
+            # the entire double-release sequence is finished.
+
+            tt = max(
+                tt,
+                rr_oscillation_end
+                + preparation_lead
+                + 2*dt
+            )
+
+            # ====================================================
+            # 9. RESTORE NORMAL SISYPHUS IMAGING COOLING
+            # ====================================================
+
+            Setpoint_Sisyphus.constant(
+                tt,
+                SISYPHUS_IMG_SETPOINT_V
+            )
+
+            if not GLOBALS["FluoCoolingPulsing"]:
+
+                NEW_TABLE_LINE(
+                    "Sisyphus",
+                    tt + 2*dt,
+                    (
+                        GLOBALS["Red_MOT_Frq_fin"]
+                        + 0.5*GLOBALS["SisyphusImg_Frq"]
+                    ) / 1e6,
+                    SISYPHUS_QRF_POWER_DBM
+                )
+
+            # ====================================================
+            # 10. TIMING DIAGNOSTICS
+            # ====================================================
+
+            print("\n===== RR OSCILLATION TIMING =====")
+
+            print(
+                f"Precooling requested: "
+                f"{precool_duration/ms:.3f} ms"
+            )
+
+            print(f"Release 1: {tau1/usec:.3f} us")
+            print(f"Trapped evolution: {hold/usec:.3f} us")
+            print(f"Release 2: {tau2/usec:.3f} us")
+
+            print(
+                f"PID HOLD duration: "
+                f"{(feedback_resume-pid_hold_start)/usec:.3f} us"
+            )
+
+            print(
+                f"First tweezer OFF: "
+                f"{off1/ms:.6f} ms"
+            )
+
+            print(
+                f"First tweezer ON: "
+                f"{on1/ms:.6f} ms"
+            )
+
+            print(
+                f"Second tweezer OFF: "
+                f"{off2/ms:.6f} ms"
+            )
+
+            print(
+                f"Second tweezer ON: "
+                f"{on2/ms:.6f} ms"
+            )
+
+            print(
+                f"Image 2 start: "
+                f"{tt/ms:.6f} ms"
+            )
+
+            print("=================================\n")
+
+        elif GLOBALS["Parametric_heating"]:
 
             # True: both LUT corrections, calibrated for 5–200 kHz.
             # False: direct frequency and amplitude from Runmanager.
@@ -989,15 +1405,15 @@ for i in range(0,GLOBALS['n_loop']):
                 # Retains -33.52 dBm at 20 kHz from your current code.
                 lut_amplitude = np.array([
                     2*0.01445440,  #   5 kHz
-                    0.01022508,  #  10
-                    0.00887837,  #  15
-                    0.00831764,  #  20
-                    0.00821297,  #  25
-                    0.00822243,  #  30
-                    0.00833201,  #  35
-                    0.00859014,  #  40
-                    0.00884606,  #  45
-                    0.00917276,  #  50
+                    2*0.01022508,  #  10
+                    2*0.00887837,  #  15
+                    2*0.00831764,  #  20
+                    2*0.00821297,  #  25
+                    2*0.00822243,  #  30
+                    2*0.00833201,  #  35
+                    2*0.00859014,  #  40
+                    2*0.00884606,  #  45
+                    2*0.00917276,  #  50
                     0.00951882,  #  55
                     0.01001536,  #  60
                     0.01039322,  #  65
@@ -1206,7 +1622,12 @@ for i in range(0,GLOBALS['n_loop']):
                     + pid_hold_before_aom_off
                     + 2*dt
                 )
-
+        if GLOBALS["MJ1_Spectroscopy"]:
+            preparation_lead = max(
+            shutter_time_open + aom_dark_before_shutter + pid_hold_before_aom_off,
+            orca_trigger_delay + Orca_Labscript_delay - 4*ms,
+            )
+            tt = max(tt, mj1_end + preparation_lead + 2*dt)
         t0 = tt
 
 
@@ -1230,6 +1651,17 @@ for i in range(0,GLOBALS['n_loop']):
         pid_hold_before_aom_off = 100*usec # Conservative time between engaging HOLD and turning off the AOM
 
         second_imaging_start = tt
+        if GLOBALS["MJ1_Spectroscopy"]:
+            Setpoint_Sisyphus.constant(
+            second_imaging_start, SISYPHUS_IMG_SETPOINT_V
+            )
+            if not GLOBALS["FluoCoolingPulsing"]:
+                NEW_TABLE_LINE(
+                    "Sisyphus",
+                    second_imaging_start + 2*dt,
+                    (GLOBALS["Red_MOT_Frq_fin"] + 0.5*GLOBALS["SisyphusImg_Frq"]) / 1e6,
+                    SISYPHUS_QRF_POWER_DBM,
+                )
         if GLOBALS["rearrangement"]:
             print("\n===== REARRANGEMENT TIMING =====")
 
@@ -1319,10 +1751,11 @@ for i in range(0,GLOBALS['n_loop']):
 
             tt += delta_imaging
 
-        # TABLE_MODE_OFF('Sisyphus', tt)  #solution that turns off Sisyphus beam
-
+        if GLOBALS.get("vacuum_dark_lifetime", False) and not GLOBALS["FluoCoolingPulsing"]:
+            sisyphus_off_and_zero(tt + 10*dt)
+        elif (GLOBALS["MJ1_Spectroscopy"] or GLOBALS.get("RR_oscillation", False)) and not GLOBALS["FluoCoolingPulsing"]:
+            TABLE_MODE_OFF("Sisyphus", tt + dt)
         t = max(t, tt)
-
         # ---------------------------------------------------------
         # PID relock after image 2
         # ---------------------------------------------------------
@@ -1353,25 +1786,11 @@ for i in range(0,GLOBALS['n_loop']):
 
         tt = pid_relock_start + pid_relock_duration
         tt += 2*dt
-        # Continue after the second-shot events have finished.
-        
-   
 
-    # ============================================================
-    # MJ1 NOW REQUIRES THREE IMAGES
-    # ============================================================
+        if GLOBALS.get("RR_oscillation", False):
+            t = max(t, tt)
 
-    if GLOBALS["MJ1_Spectroscopy"] and not (
-        GLOBALS["second_shot"] and GLOBALS["third_shot"]
-    ):
-        raise ValueError(
-            "MJ1 spectroscopy requires second_shot=True "
-            "and third_shot=True."
-        )
 
-    # ============================================================
-    # IMAGE 2 -> MJ1 SPECTROSCOPY -> IMAGE 3
-    # ============================================================
 
     if GLOBALS['second_shot'] and GLOBALS['third_shot']:
         
@@ -1417,147 +1836,7 @@ for i in range(0,GLOBALS['n_loop']):
                 "Set release_recapture=False."
             )
 
-        # ========================================================
-        # MJ1 SPECTROSCOPY BETWEEN IMAGE 2 AND IMAGE 3
-        # ========================================================
 
-        if GLOBALS["MJ1_Spectroscopy"]:
-
-            heating_duration = GLOBALS["MJ1_461Heating_duration"]
-            cooling_duration = GLOBALS["MJ1_Spectroscopy_duration"]
-            release_duration = GLOBALS["MJ1_Recap_Release_duration"]
-
-            if not (
-                sel_fluo_image
-                and sel_tweezer
-                and sel_imaging_beam == "abs"
-            ):
-                raise ValueError(
-                    "MJ1 spectroscopy requires tweezer fluorescence imaging."
-                )
-
-            if GLOBALS["MJ0_Spectroscopy"]:
-                raise ValueError(
-                    "MJ0_Spectroscopy and MJ1_Spectroscopy "
-                    "cannot both be True."
-                )
-
-            if heating_duration <= 0:
-                raise ValueError("MJ1 heating duration must be positive.")
-
-            if cooling_duration <= 0:
-                raise ValueError("MJ1 cooling duration must be positive.")
-
-            if release_duration <= 0:
-                raise ValueError("MJ1 release duration must be positive.")
-
-            # ----------------------------------------------------
-            # Start after Image 2 and its blue PID relock.
-            #
-            # tt is the end of Image 2's relock sequence.
-            # ----------------------------------------------------
-
-            mj1_cursor = tt + 2*dt
-
-            # Turn off normal 689 nm Sisyphus light.
-            TABLE_MODE_OFF("Sisyphus", mj1_cursor)
-            mj1_cursor += 2*dt
-
-            # ====================================================
-            # 1. FIXED 461 nm HEATING
-            # ====================================================
-
-            # Open blue imaging shutter.
-            Shutter_ImagingBlue_TTL(mj1_cursor, False)
-
-            mj1_heating_start = mj1_cursor + shutter_time_open
-
-            # Apply heating pulse.
-            BlueImaging_AOM_TTL(mj1_heating_start, False)
-
-            mj1_heating_end = mj1_heating_start + heating_duration
-
-            # End heating pulse.
-            BlueImaging_AOM_TTL(mj1_heating_end, False)
-
-            # Close blue imaging shutter.
-            mj1_cursor = mj1_heating_end + aom_dark_before_shutter
-
-            Shutter_ImagingBlue_TTL(mj1_cursor, False)
-
-            mj1_cursor += shutter_time_close + 2*dt
-
-            # ====================================================
-            # 2. SCANNED 689 nm MJ1 COOLING
-            # ====================================================
-
-            mj1_cooling_start = mj1_cursor
-
-            Setpoint_Sisyphus.constant(mj1_cooling_start, SISYPHUS_MJ1_SETPOINT_V)
-            actual_mj1_cooling_duration = NEW_TABLE_LINE("Sisyphus", mj1_cooling_start + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusMJ1_Freq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM, cooling_duration)
-
-            mj1_cooling_end = (
-                mj1_cooling_start + actual_mj1_cooling_duration
-            )
-
-            mj1_cursor = mj1_cooling_end + dt
-
-            # Turn off MJ1 cooling.
-            TABLE_MODE_OFF("Sisyphus", mj1_cursor)
-
-            mj1_cursor += 2*dt
-
-            # ====================================================
-            # 3. TWEEZER RELEASE AND RECAPTURE
-            #    WITH PID SAMPLE-AND-HOLD
-            # ====================================================
-
-            tweez_hold_margin = max(100*usec, 2*dt)
-
-            mj1_release_start = mj1_cursor
-
-            # Freeze tweezer PID while light is ON.
-            PID_Tweez_HOLD_TTL(mj1_release_start, True)
-
-            # Wait before switching off.
-            mj1_tweezer_off = (
-                mj1_release_start + tweez_hold_margin
-            )
-
-            Tweezers_AOM_TTL(mj1_tweezer_off, False)
-
-            # Release for exactly the configured duration.
-            mj1_recapture_time = (
-                mj1_tweezer_off + release_duration
-            )
-
-            # Recapture while PID is still held.
-            Tweezers_AOM_TTL(mj1_recapture_time, True)
-
-            # Resume feedback after tweezer light returns.
-            mj1_feedback_resume = (
-                mj1_recapture_time + tweez_hold_margin
-            )
-
-            PID_Tweez_HOLD_TTL(mj1_feedback_resume, False)
-
-            mj1_cursor = mj1_feedback_resume + 2*dt
-
-            # ====================================================
-            # 4. RESTORE NORMAL SISYPHUS COOLING
-            # ====================================================
-
-            Setpoint_Sisyphus.constant(mj1_cursor, SISYPHUS_IMG_SETPOINT_V)
-            NEW_TABLE_LINE("Sisyphus", mj1_cursor + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM)
-
-            mj1_end = mj1_cursor + 2*dt
-
-            t = max(t, mj1_end)
-
-            print(
-                f"MJ1 spectroscopy between Images 2 and 3 completed. "
-                f"Release: {release_duration/usec:.3f} us"
-            )
 
         # ========================================================
         # INDEPENDENT RELEASE AND RECAPTURE
@@ -1565,14 +1844,83 @@ for i in range(0,GLOBALS['n_loop']):
         # Used when MJ1 spectroscopy is disabled.
         # ========================================================
 
-        if GLOBALS['release_recapture']:
+        # if GLOBALS['release_recapture']:
 
+        #     release_duration = GLOBALS['release_time']
+
+        #     if release_duration <= 0:
+        #         raise ValueError("release_time must be positive.")
+
+        #     release_start = max(t, tt) + 2*dt
+
+        #     tweez_hold_margin = max(100*usec, 2*dt)
+
+        #     PID_Tweez_HOLD_TTL(release_start, True)
+
+        #     tweezer_off = release_start + tweez_hold_margin
+        #     Tweezers_AOM_TTL(tweezer_off, False)
+
+        #     tweezer_on = tweezer_off + release_duration
+        #     Tweezers_AOM_TTL(tweezer_on, True)
+
+        #     feedback_resume = tweezer_on + tweez_hold_margin
+        #     PID_Tweez_HOLD_TTL(feedback_resume, False)
+
+        #     release_recapture_end = feedback_resume + 2*dt
+
+        #     t = max(t, release_recapture_end)
+
+        if GLOBALS['release_recapture']:
+    
             release_duration = GLOBALS['release_time']
+            precool_duration = GLOBALS['SisyphusPreRelease_duration']
 
             if release_duration <= 0:
                 raise ValueError("release_time must be positive.")
 
-            release_start = max(t, tt) + 2*dt
+            if precool_duration < 0:
+                raise ValueError("Precooling duration cannot be negative.")
+
+            cursor = max(t, tt) + 10*dt
+
+            # ====================================================
+            # 1. SISYPHUS PRECOOLING
+            # ====================================================
+
+            if precool_duration > 0:
+
+                precool_start = cursor
+
+                Setpoint_Sisyphus.constant(
+                    precool_start,
+                    SISYPHUS_PRECOOL_SETPOINT_V
+                )
+
+                actual_precool_duration = NEW_TABLE_LINE(
+                    "Sisyphus",
+                    precool_start + 2*dt,
+                    (GLOBALS["Red_MOT_Frq_fin"]
+                     + 0.5*GLOBALS["SisyphusPrecool_Frq"]) / 1e6,
+                    SISYPHUS_QRF_POWER_DBM,
+                    precool_duration
+                )
+
+                precool_end = (
+                    precool_start + 2*dt
+                    + actual_precool_duration
+                )
+
+                cursor = precool_end + dt
+
+            # Turn off Sisyphus before release
+            TABLE_MODE_OFF("Sisyphus", cursor)
+            cursor += 2*dt
+
+            # ====================================================
+            # 2. RELEASE AND RECAPTURE
+            # ====================================================
+
+            release_start = cursor
 
             tweez_hold_margin = max(100*usec, 2*dt)
 
@@ -1591,6 +1939,9 @@ for i in range(0,GLOBALS['n_loop']):
 
             t = max(t, release_recapture_end)
 
+
+        
+
         # ========================================================
         # 5. IMAGE 3 TIMING
         # ========================================================
@@ -1608,7 +1959,6 @@ for i in range(0,GLOBALS['n_loop']):
         # spectroscopy/release sequence has finished.
         if (
             GLOBALS["MJ0_after_rearrangement"]
-            or GLOBALS["MJ1_Spectroscopy"]
             or GLOBALS["release_recapture"]
         ):
 
@@ -1623,8 +1973,6 @@ for i in range(0,GLOBALS['n_loop']):
 
             if GLOBALS["MJ0_after_rearrangement"]:
                 sequence_end = mj0_4x4_end
-            elif GLOBALS["MJ1_Spectroscopy"]:
-                sequence_end = mj1_end
             else:
                 sequence_end = release_recapture_end
 
@@ -1632,7 +1980,8 @@ for i in range(0,GLOBALS['n_loop']):
                 tt,
                 sequence_end + preparation_lead + 2*dt,
             )
-        tt += GLOBALS['holdTime_between_images_2_3']
+        if GLOBALS.get("vacuum_lifetime", False) or GLOBALS.get("vacuum_dark_lifetime", False):
+            tt += GLOBALS['holdTime_between_images_2_3']
         t0 = tt
 
         # Start normal 4x4 imaging cooling after MJ0 spectroscopy
@@ -1662,6 +2011,24 @@ for i in range(0,GLOBALS['n_loop']):
         pid_hold_before_aom_off = 100*usec # Conservative time between engaging HOLD and turning off the AOM
 
         third_imaging_start = tt
+
+        # Restore Sisyphus cooling after release and recapture
+        if GLOBALS["release_recapture"] or GLOBALS.get("vacuum_dark_lifetime", False):
+
+            Setpoint_Sisyphus.constant(
+                third_imaging_start,
+                SISYPHUS_IMG_SETPOINT_V
+            )
+
+            if not GLOBALS["FluoCoolingPulsing"]:
+
+                NEW_TABLE_LINE(
+                    "Sisyphus",
+                    third_imaging_start + 2*dt,
+                    (GLOBALS["Red_MOT_Frq_fin"]
+                     + 0.5*GLOBALS["SisyphusImg_Frq"]) / 1e6,
+                    SISYPHUS_QRF_POWER_DBM
+                )
         # Hold the settled output before turning off the AOM.
         PID_blue_HOLD_TTL(
             third_imaging_start
@@ -1737,10 +2104,7 @@ for i in range(0,GLOBALS['n_loop']):
 
         tt = pid_relock_start + pid_relock_duration
         tt += 2*dt
-        second_shot_duration = tt - t0
-        print(f"third shot duration {second_shot_duration}")
 
-        # Continue after the second-shot events have finished.
         t = max(t, tt)
 
     if sel_abs_image:
@@ -1825,6 +2189,22 @@ t += dt
 sisyphus_off_and_zero(t)
 
 # stop(t+GLOBALS['stop_buffering_time'])
-shot_end = t + GLOBALS['stop_buffering_time'] + 1*sec
+shot_end = t + GLOBALS['stop_buffering_time'] #+ 1*sec
 print(f"Programmed shot duration: {shot_end / sec:.3f} seconds")
+
+for channel in (RedMOT_gate, CompCoilsI_Z):
+    print(f"\n===== {channel.name} =====")
+    for timestamp, value in sorted(channel.instructions.items()):
+        if abs(timestamp - 576526*us) <= 20*us:
+            print(f"{timestamp/us:.3f} us: {value}")
+if GLOBALS.get("RR_oscillation", False) and co:
+    second_trigger = t0 + 4*ms - orca_trigger_delay - Orca_Labscript_delay
+
+    print("\n===== RR CAMERA TIMING =====")
+    print(f"ORCA trigger 1: {orca_trigger_time/ms:.3f} ms")
+    print(f"RR sequence end: {rr_oscillation_end/ms:.3f} ms")
+    print(f"ORCA trigger 2: {second_trigger/ms:.3f} ms")
+    print(f"Trigger separation: {(second_trigger-orca_trigger_time)/ms:.3f} ms")
+    print(f"Shot end: {shot_end/ms:.3f} ms")
+    print(f"Trigger 2 to shot end: {(shot_end-second_trigger)/ms:.3f} ms")
 stop(shot_end)
