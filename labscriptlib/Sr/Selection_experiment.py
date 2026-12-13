@@ -2189,7 +2189,7 @@ t += dt
 sisyphus_off_and_zero(t)
 
 # stop(t+GLOBALS['stop_buffering_time'])
-shot_end = t + GLOBALS['stop_buffering_time'] #+ 1*sec
+shot_end = t + GLOBALS['stop_buffering_time'] + 1*sec
 print(f"Programmed shot duration: {shot_end / sec:.3f} seconds")
 
 for channel in (RedMOT_gate, CompCoilsI_Z):
