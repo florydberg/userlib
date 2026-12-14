@@ -839,8 +839,11 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
         print("Individual tweezer survival curves require Analysis_Scan_Mode='1D'; skipping")
         return
     chosen = plotted_rois(settings, rois)
-    fig = manager.figure(f"survival_{pair_name}_per_tweezer", figsize=(12, 7))
+    stem = f"survival_{pair_name.replace('->', '_to_')}_per_tweezer"
+    fig = manager.figure(stem, figsize=(12, 7))
     ax = fig.add_subplot(111)
+
+    tables = []
     for roi in chosen:
         j = rois.index(roi)
         series = make_survival_data(base, valid, initial[:, [j]], final[:, [j]],
@@ -850,6 +853,9 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
         grouped = summarize_survival(series, aggregation_axes(settings))
         if grouped.empty:
             continue
+        table = grouped.copy()
+        table.insert(0, "tweezer", roi)
+        tables.append(table)
         if settings.series:
             # Keep color per ROI while distinguishing series by line style.
             groups = list(grouped.groupby(settings.series, sort=True))
@@ -876,6 +882,12 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
         ax.legend(ncol=4, fontsize=7, loc="upper center", bbox_to_anchor=(0.5, -0.12))
     fig.tight_layout()
     fig.subplots_adjust(bottom=0.20)
+    if tables:
+        manager.tables[stem] = (
+        pd.concat(tables, ignore_index=True)
+        .sort_values(["tweezer", *aggregation_axes(settings)])
+        .reset_index(drop=True)
+    )
 
 
 def plot_per_tweezer_metric(manager, settings, grouped, rois, image, fixed, metric):

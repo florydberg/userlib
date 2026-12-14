@@ -33,8 +33,8 @@ from lyse import Run, data, path
 NROWS = 10
 NCOLS = 10
 
-X0 = 65
-Y0 = 138
+X0 = 64
+Y0 = 137
 
 
 DX = 9

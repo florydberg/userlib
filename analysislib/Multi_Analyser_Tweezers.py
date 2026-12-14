@@ -93,7 +93,7 @@ DEFAULTS = {
 LYSE_OVERRIDES = {
     'Analysis_Enable': True,
     'Analysis_Scan_Mode': '1D',
-    'Analysis_X_Param': 'RR_oscillation_hold',
+    'Analysis_X_Param': 'Parametric_Mod_Freq',
     'Analysis_Y_Param': 'SisyphusMJ1_SetPoint',
     'Analysis_Series_Param': '',
     'Analysis_Extra_Scan_Params': '',
