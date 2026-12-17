@@ -523,7 +523,7 @@ if awg:
 
     # # Create the AWG device
     Awg_sampleRate=1.024e9
-    awg = SpectrumAWG('awg', device_path="/dev/spcm0", timeout=5000, generation_mode='sequence', memory_segments=1024, sample_rate=Awg_sampleRate)
+    awg = SpectrumAWG('awg', device_path="/dev/spcm0", timeout=5000, generation_mode='sequence', memory_segments=512, sample_rate=Awg_sampleRate)
     Vertical=AWGOutput("Vertical", awg, "1", main_board, trigger_connection= 'awg_trigger', channel_amplitude = 2000)
     Horizontal=AWGOutput("Horizontal", awg, "0", main_board, trigger_connection = 'awg_trigger', channel_amplitude = 2000)
     # awg_end_flag = Trigger('awg_end_flag', awg, 'X0')  # X0 = multipurpose I/O line

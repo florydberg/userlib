@@ -41,6 +41,16 @@ DX = 9
 DY = 9
 
 TRAY = 3
+
+# Target camera ROI geometry for centered 6x6, 24-bin SLM spacing.
+# Estimated from the initial 18-bin -> 9-camera-pixel calibration.
+# VERIFY against the actual IM2 fluorescence image and adjust these four values.
+TARGET_ROWS = 6
+TARGET_COLS = 6
+TARGET_X0 = 75
+TARGET_Y0 = 148
+TARGET_DX = 12
+TARGET_DY = 12
 # ============================================================
 # BACKGROUND GRID — INDEPENDENT CONFIGURATION
 # ============================================================
@@ -64,7 +74,7 @@ PLOT_RAW_IMAGE = False
 PLOT_BACKGROUND_MASK = False
 SAVE_PLOT = False
 SAVE_SCRIPT = True
-ATOM_THRESHOLD_FIRST =160.0
+ATOM_THRESHOLD_FIRST =200.0
 ATOM_THRESHOLD_SECOND = ATOM_THRESHOLD_FIRST
 ATOM_THRESHOLD_THIRD = ATOM_THRESHOLD_FIRST
 
@@ -168,26 +178,26 @@ def extract_rois(image, centers):
     return np.stack(spots)
 
 
-def make_roi_mosaic(rois):
+def make_roi_mosaic(rois, nrows, ncols):
     """Combine all ROIs into one small image."""
     count, height, width = rois.shape
 
-    if count != NROWS * NCOLS:
+    if count != nrows * ncols:
         raise ValueError(
-            f"Expected {NROWS * NCOLS} ROIs, got {count}."
+            f"Expected {nrows * ncols} ROIs, got {count}."
         )
 
     mosaic = np.full(
         (
-            NROWS * height + (NROWS - 1) * MOSAIC_GAP,
-            NCOLS * width + (NCOLS - 1) * MOSAIC_GAP,
+            nrows * height + (nrows - 1) * MOSAIC_GAP,
+            ncols * width + (ncols - 1) * MOSAIC_GAP,
         ),
         np.nan,
         dtype=np.float32,
     )
 
     for index, roi in enumerate(rois):
-        row, column = divmod(index, NCOLS)
+        row, column = divmod(index, ncols)
         y = row * (height + MOSAIC_GAP)
         x = column * (width + MOSAIC_GAP)
         mosaic[y:y + height, x:x + width] = roi
@@ -526,7 +536,7 @@ def plot_diagnostic_images(image, background_mask_array, centers, background_val
 
     return fig
 
-def plot_results(images, roi_sets, labels, centers, bg_centers):
+def plot_results(images, roi_sets, labels, centers_by_image, shapes_by_image, bg_centers):
     """One figure: shots in columns, views in rows, shared colour bar."""
     view_count = int(PLOT_FULL_IMAGES) + int(PLOT_MOSAICS)
 
@@ -569,8 +579,8 @@ def plot_results(images, roi_sets, labels, centers, bg_centers):
 
     mappable = None
 
-    for column, (image, rois, label) in enumerate(
-        zip(images, roi_sets, labels)
+    for column, (image, rois, label, centers, shape) in enumerate(
+        zip(images, roi_sets, labels, centers_by_image, shapes_by_image)
     ):
         row = 0
 
@@ -649,7 +659,7 @@ def plot_results(images, roi_sets, labels, centers, bg_centers):
             ax = fig.add_subplot(grid[row, column])
 
             mappable = ax.imshow(
-                make_roi_mosaic(rois),
+                make_roi_mosaic(rois, *shape),
                 cmap=cmap,
                 norm=norm,
                 interpolation="nearest",
@@ -811,6 +821,8 @@ camera_roi = str(metadata["Orca_ROI"])
 images = []
 roi_sets = []
 labels = []
+centers_by_image = []
+shapes_by_image = []
 
 with Run(path).open("r+") as shot:
     # Save the ROI geometry used for this analysis.
@@ -920,11 +932,24 @@ with Run(path).open("r+") as shot:
     )
     mj0_enabled = bool(shot_globals.get("MJ0_Spectroscopy", False))
     recapture_enabled = bool(shot_globals.get("release_recapture", False))
-    # Only require 16 atoms when rearrangement is enabled
-    if rearrangement_enabled:
-        rearrangement_valid = n_atoms_first >= 16
+    # C++ skips sorting if the initial reservoir cannot fill the target.
+    target_n = TARGET_ROWS * TARGET_COLS
+    rearrangement_valid = (n_atoms_first >= target_n) if rearrangement_enabled else True
+    use_target = rearrangement_enabled and rearrangement_valid
+    # An insufficient reservoir leaves the initial hologram displayed.
+    # Eligibility is inferred from IM1, NOT a confirmation from C++.
+    if use_target:
+        final_rows, final_cols = TARGET_ROWS, TARGET_COLS
+        final_x0, final_y0 = TARGET_X0, TARGET_Y0
+        final_dx, final_dy = TARGET_DX, TARGET_DY
     else:
-        rearrangement_valid = True
+        final_rows, final_cols = NROWS, NCOLS
+        final_x0, final_y0 = X0, Y0
+        final_dx, final_dy = DX, DY
+    final_centers = np.array([(final_x0 + col * final_dx, final_y0 + row * final_dy)
+                              for row in range(final_rows) for col in range(final_cols)], dtype=int)
+    save_result("rearrangement_target_n", target_n if rearrangement_enabled else 0)
+    save_result("rearrangement_target_geometry", int(use_target))
 
     # Save results for Multi_Analyser_36_tweez.py
     save_result("n_atoms_first", n_atoms_first)
@@ -933,7 +958,7 @@ with Run(path).open("r+") as shot:
     if rearrangement_enabled:
         print(
             f"Rearrangement valid: {rearrangement_valid} "
-            f"({n_atoms_first}/16 atoms)"
+            f"({n_atoms_first}/{target_n} atoms)"
         )
         # Save individual first-image occupancy
     for index, occupied in enumerate(first_occupancy, start=1):
@@ -948,9 +973,17 @@ with Run(path).open("r+") as shot:
     images.append(first_corrected)
     roi_sets.append(first_rois)
     labels.append("First image")
+    centers_by_image.append(centers)
+    shapes_by_image.append((NROWS, NCOLS))
+
+    def save_final_geometry(suffix):
+        for name, value in (("nrows", final_rows), ("ncols", final_cols), ("x0", final_x0),
+                            ("y0", final_y0), ("dx", final_dx), ("dy", final_dy), ("tray", TRAY)):
+            save_result(f"roi_{name}{suffix}", value)
 
     if second_shot:
         second_image = load_image(shot, "second-shot", n_loop)
+        save_final_geometry("_2nd")
 
         if camera_roi == "full":
             raise ValueError(
@@ -971,10 +1004,15 @@ with Run(path).open("r+") as shot:
             # Preserve the original second-shot exclusion regions.
             second_mask = background_mask(
                 second_image.shape,
-                centers,
+                final_centers,
                 BACKGROUND_RADIUS,
             )
 
+        if use_target:
+            # Keep IM1 background calibration unchanged; exclude target PSFs from final BG.
+            second_mask = second_mask & background_mask(second_image.shape, final_centers, TRAY + 2)
+            if not np.any(second_mask):
+                raise ValueError("No valid second-image background pixels")
         second_background = np.mean(second_image[second_mask])
         save_result("background_mean_2nd", second_background)
 
@@ -998,7 +1036,7 @@ with Run(path).open("r+") as shot:
             "background_integral_2nd",
             float(np.mean(background_integrals_second))
         )
-        second_rois = extract_rois(second_corrected, centers)
+        second_rois = extract_rois(second_corrected, final_centers)
         second_integrals = second_rois.sum(axis=(1, 2))
         save_roi_integral_summary(save_result, second_integrals, "_2nd")
         # ------------------------------------------------------------
@@ -1015,18 +1053,19 @@ with Run(path).open("r+") as shot:
             int(np.sum(second_occupancy)),
         )
 
-        # Occupied sites in the target 4x4.
-        target_indices = [
-            7, 8, 9, 10,
-            13, 14, 15, 16,
-            19, 20, 21, 22,
-            25, 26, 27, 28,
-        ]
-
-        save_result(
-            "n_atoms_image2_4x4",
-            int(np.sum(second_occupancy[target_indices])),
-        )
+        # Final target count; -1 is an explicit not-attempted/non-target sentinel.
+        n_target_occupied = int(second_occupancy.sum()) if use_target else -1
+        save_result("n_atoms_image2_target", n_target_occupied)
+        save_result("rearrangement_defect_free", int(use_target and n_target_occupied == target_n))
+        if use_target:
+            save_result("n_atoms_image2_4x4", -1)  # legacy metric not applicable
+            print(f"Target filling: {n_target_occupied}/{target_n}")
+        else:
+            row_start = (NROWS - 4) // 2
+            col_start = (NCOLS - 4) // 2
+            old_target_indices = [row * NCOLS + col for row in range(row_start, row_start + 4)
+                                  for col in range(col_start, col_start + 4)]
+            save_result("n_atoms_image2_4x4", int(second_occupancy[old_target_indices].sum()))
 
         for index, occupied in enumerate(second_occupancy, start=1):
             save_result(
@@ -1050,7 +1089,8 @@ with Run(path).open("r+") as shot:
 
         n_initial = np.count_nonzero(initially_loaded)
 
-        if n_initial > 0:
+        # No same-index IM1->IM2 survival when rearrangement was requested.
+        if not rearrangement_enabled and n_initial > 0:
 
             survived = (
                 (first_occupancy == 1)
@@ -1069,7 +1109,7 @@ with Run(path).open("r+") as shot:
             conditional_survival = np.nan
 
 
-        if mj0_enabled:
+        if mj0_enabled and not rearrangement_enabled:
             print(
                 f"MJ0 conditional survival: "
                 f"{n_survived}/{n_initial} "
@@ -1087,11 +1127,14 @@ with Run(path).open("r+") as shot:
         # Always include the second image
         images.append(second_corrected)
         roi_sets.append(second_rois)
-        labels.append("Second image")
+        labels.append(f"Second image ({final_rows}x{final_cols})" + (" — insufficient reservoir" if rearrangement_enabled and not use_target else ""))
+        centers_by_image.append(final_centers)
+        shapes_by_image.append((final_rows, final_cols))
 
 
     if third_shot:
         third_image = load_image(shot, "third-shot", n_loop)
+        save_final_geometry("_3rd")
 
         if camera_roi == "full":
             raise ValueError(
@@ -1112,10 +1155,14 @@ with Run(path).open("r+") as shot:
             # Preserve the original third-shot exclusion regions.
             third_mask = background_mask(
                 third_image.shape,
-                centers,
+                final_centers,
                 BACKGROUND_RADIUS,
             )
 
+        if use_target:
+            third_mask = third_mask & background_mask(third_image.shape, final_centers, TRAY + 2)
+            if not np.any(third_mask):
+                raise ValueError("No valid third-image background pixels")
         third_background = np.mean(third_image[third_mask])
         save_result("background_mean_3rd", third_background)
 
@@ -1141,7 +1188,7 @@ with Run(path).open("r+") as shot:
             float(np.mean(background_integrals_third))
         )
 
-        third_rois = extract_rois(third_corrected, centers)
+        third_rois = extract_rois(third_corrected, final_centers)
         third_integrals = third_rois.sum(axis=(1, 2))
         save_roi_integral_summary(save_result, third_integrals, "_3rd")
 
@@ -1152,6 +1199,7 @@ with Run(path).open("r+") as shot:
             third_integrals > ATOM_THRESHOLD_THIRD
         ).astype(np.uint8)
 
+        save_result("n_atoms_image3_target", int(third_occupancy.sum()) if use_target else -1)
         print("Third-shot occupancy:")
         print(third_occupancy)
 
@@ -1203,7 +1251,9 @@ with Run(path).open("r+") as shot:
 
         images.append(third_corrected)
         roi_sets.append(third_rois)
-        labels.append("Third image")
+        labels.append(f"Third image ({final_rows}x{final_cols})")
+        centers_by_image.append(final_centers)
+        shapes_by_image.append((final_rows, final_cols))
     if hasattr(save_result, "write_counts"):
         counts = save_result.write_counts
         print(
@@ -1224,7 +1274,7 @@ if SAVE_SCRIPT:
 
 archive_finished = time.perf_counter()
 
-figure = plot_results(images, roi_sets, labels, centers, bg_centers)
+figure = plot_results(images, roi_sets, labels, centers_by_image, shapes_by_image, bg_centers)
 
 if SAVE_PLOT and figure is not None:
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")

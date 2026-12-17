@@ -434,6 +434,8 @@ class TweezerWindow(QtWidgets.QMainWindow):
             saved = self.field_values() if keep_form else {
                 name: analysis.get_setting(self.dataset.iloc[-1], name) for name in analysis.DEFAULTS
             }
+            if analysis.is_cooling_scan(self.dataset) and not keep_form:
+                saved.update(analysis.rearrangement_cooling_defaults(self.dataset))
             self.populate_form(saved, keep_form)
         except (KeyError, ValueError, TypeError) as exc:
             self.status.setText(str(exc))
@@ -441,18 +443,29 @@ class TweezerWindow(QtWidgets.QMainWindow):
         return True
 
     def populate_form(self, values, keep_form):
-        results = analyzer_columns(self.dataset)
-        n_sites = analysis.infer_roi_count(results)
-        geometry = []
-        for field in ("roi_nrows", "roi_ncols"):
-            unique = results[field].dropna().unique() if field in results else []
-            if len(unique) > 1:
-                raise ValueError("The selected sequences have different tweezer array dimensions.")
-            geometry.append(int(unique[0]) if len(unique) else 0)
-        rows, cols = geometry
-        if rows * cols != n_sites:
-            cols = math.ceil(math.sqrt(n_sites))
-            rows = math.ceil(n_sites / cols)
+        cooling = analysis.is_cooling_scan(self.dataset)
+        if cooling:
+            # Insufficient reservoirs remain on the initial 10x10 hologram;
+            # they must not define the 6x6 target selector or survival.
+            target_data = analysis.filter_rearrangement(self.dataset)
+            if target_data.empty:
+                raise ValueError("No eligible rearrangement shots with a final target array.")
+            results = analyzer_columns(target_data)
+            rows, cols = analysis.cooling_target_geometry(results)
+            n_sites = rows * cols
+        else:
+            results = analyzer_columns(self.dataset)
+            n_sites = analysis.infer_roi_count(results)
+            geometry = []
+            for field in ("roi_nrows", "roi_ncols"):
+                unique = results[field].dropna().unique() if field in results else []
+                if len(unique) > 1:
+                    raise ValueError("The selected sequences have different tweezer array dimensions.")
+                geometry.append(int(unique[0]) if len(unique) else 0)
+            rows, cols = geometry
+            if rows * cols != n_sites:
+                cols = math.ceil(math.sqrt(n_sites))
+                rows = math.ceil(n_sites / cols)
 
         varying, fixed = numeric_globals(self.dataset)
         for axis in AXES:
@@ -463,8 +476,9 @@ class TweezerWindow(QtWidgets.QMainWindow):
             control.addItem("Select global…" if axis == "X" else "None", "")
             for name in varying:
                 control.addItem(name, name)
-            if current in fixed:
-                control.addItem(f"{current} (constant)", current)
+            for name in fixed:
+                if name == current or (cooling and name in (analysis.REARR_COOL_FREQ, analysis.REARR_COOL_POWER)):
+                    control.addItem(f"{name} (constant)", name)
 
         for name, control in self.fields.items():
             value = values[name]
@@ -490,11 +504,14 @@ class TweezerWindow(QtWidgets.QMainWindow):
             pair for pair, first, final in (("1->2", 1, 2), ("2->3", 2, 3))
             if all(f"tw1_occupied{analysis.IMAGE_SUFFIX[i]}" in results for i in (first, final))
         ]
+        if cooling:
+            available &= {2, 3}
+            usable_pairs = [pair for pair in usable_pairs if pair == "2->3"]
         if len(usable_pairs) == 2:
             usable_pairs.append("both")
         pair_control = self.fields["Analysis_Survival_Pair"]
         pair_control.clear()
-        for pair in usable_pairs or ["1->2"]:
+        for pair in usable_pairs or (["2->3"] if cooling else ["1->2"]):
             pair_control.addItem(pair, pair)
         pair_control.setEnabled(bool(usable_pairs))
         pair_control.setCurrentIndex(max(pair_control.findData(analysis.string(values["Analysis_Survival_Pair"])), 0))
@@ -693,7 +710,7 @@ class TweezerWindow(QtWidgets.QMainWindow):
         self.show_plot(self.figure_picker.currentIndex())
         self.overrides_button.setEnabled(True)
         self.export.setEnabled(True)
-        self.status.setText(f"{len(manager.figures)} plots · {len(manager.paths)} shots after filtering · {manager.dataset_label}")
+        self.status.setText(f"{len(manager.figures)} plots · {len(manager.eligible_paths)} eligible of {len(manager.paths)} selected shots · {manager.dataset_label}")
 
     def clear_results(self):
         self.manager = None
@@ -768,8 +785,17 @@ class TweezerWindow(QtWidgets.QMainWindow):
         folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Choose export folder")
         if not folder:
             return
+        prefix = analysis.filename_stem(self.manager.paths, self.manager.settings.title)
+        folder_suffix, accepted = QtWidgets.QInputDialog.getText(
+            self,
+            "Export folder name",
+            f"Automatic folder name:\n{prefix}\n\n"
+            "Optional suffix (leave blank to keep the original name):",
+        )
+        if not accepted:
+            return
         try:
-            outdir = write_export(self.manager, Path(folder))
+            outdir = write_export(self.manager, Path(folder), folder_suffix)
         except (OSError, ValueError) as exc:
             self.status.setText(f"Export failed. {exc}")
             return
@@ -793,8 +819,15 @@ def unique_export_path(folder, name, suffix):
     return path
 
 
-def write_export(manager, parent):
+def write_export(manager, parent, folder_suffix=""):
     prefix = analysis.filename_stem(manager.paths, manager.settings.title)
+    folder_suffix = folder_suffix.strip()
+    if folder_suffix:
+        # Match the existing folder naming convention and prevent path separators.
+        safe_suffix = re.sub(r"[^a-zA-Z0-9_-]+", "_", folder_suffix).strip("_")
+        if not safe_suffix:
+            raise ValueError("Folder suffix must contain a letter, number, or hyphen.")
+        prefix = f"{prefix}_{safe_suffix}"
     folder = Path(tempfile.mkdtemp(prefix=f"{prefix}_", dir=parent))
     for name, fig in manager.figures:
         fig.savefig(unique_export_path(folder, name, ".png"), dpi=200, bbox_inches="tight")

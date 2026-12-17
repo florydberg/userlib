@@ -111,7 +111,7 @@ if True: #Andre: easier to read
     START_TIME      = 0                         # note: FPGA board can start at time 0 since trigger delay is corrected.
     TIME_ROUND_DECIMALS = 10                    # time is rounded internally by labscript to 10 decimals = 100ps
     TIME_PRECISION  = 10.0**(-TIME_ROUND_DECIMALS) # time round precision in seconds
-    UPDATE_TIME_MS  = 500                       # update time of BLACS board status in ms
+    UPDATE_TIME_MS  = 50                       # update time of BLACS board status in ms
 
     #bus data structure
     ADDR_SHIFT      = 16                        # first bit of address 

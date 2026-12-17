@@ -36,7 +36,27 @@ MEAN_IMAGE = False
 # ---------------- Settings ----------------
 nbin = 150
 
-threshold_first = 220# Match FluoAnalyser_tweez.ATOM_THRESHOLD_FIRST
+# ORCA calibration at 461 nm (background-corrected camera ADU).
+# 0.11 photoelectrons / ADU, 0.85 photoelectrons / incident photon.
+CAMERA_ELECTRONS_PER_ADU = 0.11
+CAMERA_QE_461 = 0.85
+PHOTONS_PER_ADU = CAMERA_ELECTRONS_PER_ADU / CAMERA_QE_461
+PHOTON_AXIS_LABEL = "Background-corrected photons at camera sensor"
+
+
+def adu_to_photons(values):
+    """Estimate incident sensor photons from background-subtracted ADU.
+
+    This is not the number of photons emitted by the atom. The optical
+    collection and transmission efficiencies are deliberately not included.
+    Negative background fluctuations are retained, not clipped or rounded.
+    """
+    return np.asarray(values, dtype=float) * PHOTONS_PER_ADU
+
+
+# Occupancy thresholds below remain in ADU, matching FluoAnalyser_tweez.
+
+threshold_first = 200# Match FluoAnalyser_tweez.ATOM_THRESHOLD_FIRST
 upper_threshold_first = 2000  # Legacy window bound; not used for occupied fraction
 
 threshold_second = threshold_first  # Match FluoAnalyser_tweez.ATOM_THRESHOLD_SECOND
@@ -263,7 +283,7 @@ def Tweezers_scan(value, title):
     plt.xlabel('Detuning from free space resonance (MHz)')
     #plt.xlabel('time(ms) holdTime_fluoImg')
     plt.title(str(one_level_up))
-    plt.ylabel('photons')
+    plt.ylabel('Camera counts (ADU)')
     # plt.yscale('log')
     plt.grid(False)
     # plt.xscale('log')
@@ -294,13 +314,13 @@ def plot_individual_tweezer_histograms(
 
     for tweezer, ax in zip(range(1, n_tweezer + 1), axes.flat):
 
-        first_values = finite_values(
+        first_values = adu_to_photons(finite_values(
             analyser[f"tw{tweezer}_integral"]
-        )
+        ))
 
-        second_values = finite_values(
+        second_values = adu_to_photons(finite_values(
             analyser[f"tw{tweezer}_integral_2nd"]
-        )
+        ))
 
         # Same filled-bar design as the summed histogram.
         ax.hist(
@@ -337,7 +357,7 @@ def plot_individual_tweezer_histograms(
         fontsize=14,
     )
 
-    fig.supxlabel("photons")
+    fig.supxlabel(PHOTON_AXIS_LABEL)
     fig.supylabel("occurrences")
 
     return fig
@@ -372,7 +392,7 @@ def Tweezers_scan_tot(value, title):
     plt.xlabel('Detuning from free space resonance (MHz)')
     #plt.xlabel('time(ms) holdTime_fluoImg')
     plt.title(str(one_level_up))
-    plt.ylabel('photons')
+    plt.ylabel('Camera counts (ADU)')
     # plt.yscale('log')
     plt.grid(False)
     # plt.xscale('log')
@@ -863,6 +883,17 @@ try:
             )
         )
 
+    # Convert only the plotting/export arrays and their thresholds.
+    # The saved Lyse integrals and paired survival calculations above stay in ADU.
+    images = [
+        (label, adu_to_photons(values), adu_to_photons(background),
+         threshold * PHOTONS_PER_ADU, upper * PHOTONS_PER_ADU)
+        for label, values, background, threshold, upper in images
+    ]
+    print(f"ORCA calibration: {CAMERA_ELECTRONS_PER_ADU:g} e-/ADU, QE={CAMERA_QE_461:.2%}")
+    print(f"Conversion: {PHOTONS_PER_ADU:.8f} incident photons/ADU")
+    print(f"IM1 threshold: {threshold_first:g} ADU = {threshold_first * PHOTONS_PER_ADU:.2f} photons at sensor")
+
     # Shared bins make first and second images directly comparable.
     arrays = [
         values
@@ -956,10 +987,10 @@ try:
             f"{label.lower()} - all {n_tweezer} tweezers",
             fontsize=14,
         )
-        ax.set_xlabel("photons")
+        ax.set_xlabel(PHOTON_AXIS_LABEL)
         ax.set_ylabel("occurrences")
         ax.axvline(threshold, color="black", linestyle="--", linewidth=1.4,
-                   label=f"Occupancy threshold = {threshold:g}")
+                   label=f"Occupancy threshold = {threshold:.2f} photons")
         ax.legend()
 
         # Occupancy uses the same strict > threshold criterion as FluoAnalyser.
@@ -983,13 +1014,13 @@ try:
             ),
             (
                 0.65,
-                f"Mean Above: {mean_above:.2f}\n"
-                f"Std Above: {std_above:.2f}",
+                f"Mean Above: {mean_above:.2f} photons\n"
+                f"Std Above: {std_above:.2f} photons",
             ),
             (
                 0.36,
-                f"Mean Below: {mean_below:.2f}\n"
-                f"Std Below: {std_below:.2f}",
+                f"Mean Below: {mean_below:.2f} photons\n"
+                f"Std Below: {std_below:.2f} photons",
             ),
         ]
         if label.lower()=='second shot':
@@ -1042,7 +1073,7 @@ try:
     if saving_data:
         histogram_data_csv = os.path.join(
             one_level_up,
-            list_name + "_histogram_data.csv",
+            list_name + "_histogram_data_photons.csv",
         )
 
         with open(
@@ -1050,7 +1081,7 @@ try:
         ) as csvfile:
             writer = csv.writer(csvfile)
             writer.writerow(
-                ["Histogram Type", "Bin Center", "Counts", "Source"]
+                ["Histogram Type", "Bin Center (photons at sensor)", "Counts", "Source"]
             )
             writer.writerows(csv_rows)
 
@@ -1067,7 +1098,7 @@ try:
         fig.savefig(
             os.path.join(
                 two_levels_up,
-                list_name + "_total_histograms.png",
+                list_name + "_total_histograms_photons.png",
             )
         )
 
@@ -1084,7 +1115,7 @@ try:
             tweezer_histogram_figure.savefig(
                 os.path.join(
                     two_levels_up,
-                    list_name + f"_{n_tweezer}_tweezer_histograms.png",
+                    list_name + f"_{n_tweezer}_tweezer_histograms_photons.png",
                 ),
                 dpi=200,
             )

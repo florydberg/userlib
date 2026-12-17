@@ -26,19 +26,21 @@ dcamAPI = None
 
 occupancy_queue = queue.Queue(maxsize=1)
 
-NROWS = 6
-NCOLS = 6
+NROWS = 10
+NCOLS = 10
+N_SITES = NROWS * NCOLS
+
+X0 = 64
+Y0 = 137
 
 
-X0 = 130
-Y0 = 117
 DX = 9
 DY = 9
 
 TRAY = 3
-THRESHOLD = 400.0
+THRESHOLD = 200.0
 
-BACKGROUND_CENTER = (130, 120)
+BACKGROUND_CENTER = (152, 140)
 BACKGROUND_RADIUS = 55
 
 SHOW_ORCA_IMAGE_IN_BLACS = False
@@ -162,10 +164,10 @@ def occupancy_publisher():
                 continue
 
             # Normal 36-bit occupancy message
-            if len(occupancy) != 36:
+            if len(occupancy) != N_SITES:
                 print(
-                    f"[ZMQ] ERROR: Expected 36 bits, got {len(occupancy)}",
-                    flush=True
+                f"[ZMQ] ERROR: Expected {N_SITES} bits, got {len(occupancy)}",
+                flush=True
                 )
                 continue
 
@@ -234,8 +236,7 @@ threading.Thread(
 
 ENABLE_FAKE_OCCUPANCY_TEST = True
 
-FAKE_OCCUPANCY = "111010000101111011101101000100100001"
-
+FAKE_OCCUPANCY = ("10" * N_SITES)[:N_SITES]
 
 def fake_occupancy_test_listener():
     context = zmq.Context.instance()

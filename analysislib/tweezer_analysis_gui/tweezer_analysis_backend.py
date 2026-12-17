@@ -24,10 +24,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 import numpy as np
 import pandas as pd
 from scipy.optimize import curve_fit
-from matplotlib.figure import Figure
 
 ANALYSER_GROUP = "FluoAnalyser_tweez"
 ROUND_DIGITS = 6
@@ -85,49 +85,50 @@ DEFAULTS = {
 #   "Analysis_Metric": "fluorescence",
 #   "Analysis_Survival_Pair": "2->3",
 #   "Analysis_Fit": "gaussian_loss",
+#     For 1D survival scans, prints a valley_array in tweezer-number order.
 #   "Analysis_Save_Plots": False, "Analysis_Save_CSV": False,
 #   "Analysis_X_Param": "SisyphusImg_Pow", "Analysis_X_Unit": "dBm",
 #   "Analysis_Scan_Mode": "2D", "Analysis_Y_Param": "Other_Scanned_Global",
 # NOTE: Changing an axis does NOT automatically fix unplotted scan dimensions.
 # Use Analysis_Extra_Scan_Params / Analysis_Fixed_Values if required.
 LYSE_OVERRIDES = {
-    # "Analysis_Enable": True,
-
-    # # Scan configuration
-    # "Analysis_Scan_Mode": "2D",
-    # "Analysis_X_Param": "SisyphusImg_Frq",
-    # "Analysis_X_Unit": "MHz",
-    # "Analysis_X_Scale": 1.0,
-
-    # # Remove previously configured scan dimensions
-    # "Analysis_Y_Param": "SisyphusImg_SetPoint",
-    # "Analysis_Y_Unit": "V",
-    # "Analysis_Y_Scale": 1.0,
-    # "Analysis_Series_Param": "",
-    # "Analysis_Extra_Scan_Params": "",
-    # "Analysis_Fixed_Values": "",
-
-    # # Survival configuration
-    # "Analysis_Metric": "survival,fluorescence",
-    # "Analysis_Survival_Pair": "1->2",
-    # "Analysis_Images": "1,2",
-
-    # # Tweezer selection
-    # "Analysis_ROI_Set": "all",
-    # "Analysis_ROIs": "",
-    # "Analysis_Per_Tweezer": False,
-    # "Analysis_Tweezers_To_Plot": "",
-
-    # # Additional plots
-    # "Analysis_Average_Array": False,
-    # "Analysis_Average_Orca_Image": False,
-
-    # # Fit and title
-    # "Analysis_Fit": "none",
-    # "Analysis_Fit_X_Min": "",
-    # "Analysis_Fit_X_Max": "",
-    # "Analysis_Plot_Name": "cooling duration",
+    'Analysis_Enable': True,
+    'Analysis_Scan_Mode': '2D',
+    'Analysis_X_Param': 'SisyphusImg_Frq',
+    'Analysis_Y_Param': 'SisyphusImg_SetPoint',
+    'Analysis_Series_Param': '',
+    'Analysis_Extra_Scan_Params': '',
+    'Analysis_Fixed_Values': '',
+    'Analysis_X_Scale': '1.0',
+    'Analysis_Y_Scale': '1.0',
+    'Analysis_Series_Scale': '1.0',
+    'Analysis_X_Unit': 'MHz',
+    'Analysis_Y_Unit': 'V',
+    'Analysis_Series_Unit': '',
+    'Analysis_Metric': 'survival',
+    'Analysis_Survival_Pair': '1->2',
+    'Analysis_Images': '1,2',
+    'Analysis_ROI_Set': 'all',
+    'Analysis_ROIs': '',
+    'Analysis_Per_Tweezer': False,
+    'Analysis_Tweezers_To_Plot': '',
+    'Analysis_Fit': 'none',
+    'Analysis_Fit_X_Min': '',
+    'Analysis_Fit_X_Max': '',
+    'Analysis_Plot_Name': 'Scan analysis',
+    'Analysis_Save_Plots': False,
+    'Analysis_Save_CSV': False,
+    'Analysis_Average_Array': False,
+    'Analysis_Average_Orca_Image': False,
 }
+
+
+# The experimental flag is recorded in Runmanager's shot globals, not an
+# additional Analysis_* setting. The GUI and standalone Lyse routine share
+# the same preset and the same conditional-survival implementation.
+REARR_COOL_FREQ = "RearrangementCooling_Frq"
+REARR_COOL_POWER = "RearrangementCooling_SetPoint"
+
 IMAGE_SUFFIX = {1: "", 2: "_2nd", 3: "_3rd"}
 VALID_FITS = {"none", "gaussian_loss", "gaussian_peak", "asymmetric_gaussian_peak", "sigmoid", "exponential_decay"}
 
@@ -303,19 +304,27 @@ def read_settings(row: pd.Series) -> Settings:
     fixed = parse_fixed(g("Analysis_Fixed_Values"))
     if set(fixed) & set(chosen):
         raise ValueError("Fixed values cannot include plotted X, Y or Series parameters")
-    map_requested = truth(g("Analysis_Average_Array")) or truth(g("Analysis_Average_Orca_Image"))
-    metrics_raw = comma_names(row["Analysis_Metric"] if map_requested and "Analysis_Metric" in row.index else g("Analysis_Metric"))
+    metrics_raw = comma_names(g("Analysis_Metric"))
     if len(metrics_raw) == 1 and metrics_raw[0].lower() == "all":
         metrics = ("survival", "fluorescence", "occupancy")
     else:
         metrics = tuple(t.lower() for t in metrics_raw)
-    if (not metrics and not map_requested) or any(m not in {"survival", "fluorescence", "occupancy"} for m in metrics):
+    if not metrics or any(m not in {"survival", "fluorescence", "occupancy"} for m in metrics):
         raise ValueError("Analysis_Metric: survival, fluorescence, occupancy, all or comma-separated metrics")
     pair_raw = string(g("Analysis_Survival_Pair")).replace(" ", "").lower()
-    pair_map = {"1->2": ((1, 2),), "2->3": ((2, 3),),
-                "both": ((1, 2), (2, 3))}
+    pair_map = {
+        "1->2": ((1, 2),),
+        "2->3": ((2, 3),),
+        "1->3": ((1, 3),),
+        "both": ((1, 2), (2, 3)),
+        "all": ((1, 2), (2, 3), (1, 3))
+    }
+
     if pair_raw not in pair_map:
-        raise ValueError("Analysis_Survival_Pair must be '1->2', '2->3', or 'both'")
+        raise ValueError(
+            "Analysis_Survival_Pair must be '1->2', '2->3', "
+            "'1->3', 'both', or 'all'"
+        )
     images = tuple(int(s) for s in comma_names(g("Analysis_Images")))
     if not images or any(i not in IMAGE_SUFFIX for i in images):
         raise ValueError("Analysis_Images must contain 1, 2 and/or 3")
@@ -364,7 +373,8 @@ def effective_settings(last_shot: pd.Series, overrides: dict | None = None) -> S
     values = {name: get_setting(last_shot, name) for name in DEFAULTS}
     values.update(overrides)
     if overrides:
-        print(f"Lyse postprocessing overrides: {overrides}")
+        pass
+       # print(f"Lyse postprocessing overrides: {overrides}")
     return read_settings(pd.Series(values))
 
 
@@ -394,6 +404,78 @@ def select_matching_settings(df: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
+def cooling_scan_flags(df: pd.DataFrame) -> np.ndarray:
+    if "rearrangementcooling_scan" not in df.columns:
+        return np.zeros(len(df), dtype=bool)
+    return np.asarray([truth(v) for v in global_series(df, "rearrangementcooling_scan")], dtype=bool)
+
+
+def is_cooling_scan(df: pd.DataFrame) -> bool:
+    flags = cooling_scan_flags(df)
+    if flags.any() and not flags.all():
+        raise ValueError("Select rearrangement cooling scan shots separately from other experiments.")
+    return bool(flags.any())
+
+
+def latest_cooling_sequence(df: pd.DataFrame) -> pd.DataFrame:
+    """Standalone Lyse: analyze latest acquisition, never pool unrelated scans."""
+    def key(path):
+        path = str(path)
+        basename = ntpath.basename(path)
+        match = re.match(r"^(\d{4}-\d{2}-\d{2}_\d+)_", basename)
+        return (ntpath.normcase(ntpath.dirname(path)), match.group(1) if match else basename)
+    paths = global_series(df, "filepath")
+    latest = key(paths.iloc[-1])
+    return df.iloc[np.flatnonzero([key(p) == latest for p in paths])].copy()
+
+
+def rearrangement_cooling_defaults(df: pd.DataFrame) -> dict:
+    """Default frequency/setpoint heatmap, including incomplete scan grids."""
+    freq, power = (numeric_column(df, name) for name in (REARR_COOL_FREQ, REARR_COOL_POWER))
+    if not (np.isfinite(freq).any() and np.isfinite(power).any()):
+        raise ValueError("Missing RearrangementCooling_Frq or RearrangementCooling_SetPoint values.")
+    # Always begin with the requested 2D cooling scan, even while Lyse
+    # has only received its first row/column. The GUI can change mode to 1D.
+    return {
+        "Analysis_Enable": True, "Analysis_Scan_Mode": "2D",
+        "Analysis_X_Param": REARR_COOL_FREQ, "Analysis_Y_Param": REARR_COOL_POWER,
+        "Analysis_X_Scale": 1e-6, "Analysis_Y_Scale": 1.0,
+        "Analysis_X_Unit": "MHz", "Analysis_Y_Unit": "V",
+        "Analysis_Series_Param": "", "Analysis_Series_Scale": 1.0, "Analysis_Series_Unit": "",
+        "Analysis_Extra_Scan_Params": "", "Analysis_Fixed_Values": "",
+        "Analysis_Metric": "survival", "Analysis_Survival_Pair": "2->3",
+        "Analysis_Images": "2,3", "Analysis_ROI_Set": "all", "Analysis_ROIs": "",
+        "Analysis_Per_Tweezer": False, "Analysis_Tweezers_To_Plot": "",
+        "Analysis_Fit": "none", "Analysis_Fit_X_Min": "", "Analysis_Fit_X_Max": "",
+        "Analysis_Average_Array": False, "Analysis_Average_Orca_Image": False,
+        "Analysis_Plot_Name": "Rearrangement cooling IM2 to IM3",
+    }
+
+
+def cooling_target_geometry(analyser: pd.DataFrame) -> tuple[int, int]:
+    """Return shared final geometry, checking the actual saved ROI positions."""
+    geometries = []
+    for image in (2, 3):
+        suffix = IMAGE_SUFFIX[image]
+        fields = [f"roi_{k}{suffix}" for k in ("nrows", "ncols", "x0", "y0", "dx", "dy", "tray")]
+        if not all(name in analyser for name in fields):
+            raise ValueError(f"Missing IM{image} target ROI geometry. Rerun FluoAnalyser_tweez.")
+        values = analyser[fields].to_numpy(dtype=float)
+        if not len(values) or not np.isfinite(values).all() or not np.all(values == values[0]):
+            raise ValueError(f"Missing or mixed IM{image} target ROI geometry. Select one target geometry.")
+        geometries.append(values[0])
+    if not np.array_equal(*geometries):
+        raise ValueError("IM2 and IM3 must use identical target ROI positions.")
+    rows, cols = geometries[0][:2]
+    if min(rows, cols) <= 0 or rows != int(rows) or cols != int(cols):
+        raise ValueError("Invalid target ROI dimensions.")
+    if "rearrangement_target_n" in analyser:
+        targets = analyser["rearrangement_target_n"].to_numpy(dtype=float)
+        if not np.all(targets == rows * cols):
+            raise ValueError("Target site count does not agree with the saved final ROI geometry.")
+    return int(rows), int(cols)
+
+
 def filter_rearrangement(df: pd.DataFrame) -> pd.DataFrame:
     """Apply the same rearrangement_valid filter as the original analyser."""
     if "rearrangement" not in df.columns:
@@ -418,6 +500,21 @@ def infer_roi_count(analyser: pd.DataFrame) -> int:
     if found != list(range(1, found[-1] + 1)):
         raise ValueError("Tweezer ROI indices must be contiguous from 1 to N")
     return found[-1]
+
+
+def image_roi_count(analyser: pd.DataFrame, image: int) -> int:
+    suffix = IMAGE_SUFFIX[image]
+    cols = (f"roi_nrows{suffix}", f"roi_ncols{suffix}")
+    if image == 1 or not any(c in analyser for c in cols):
+        return infer_roi_count(analyser)
+    if not all(c in analyser for c in cols):
+        raise ValueError(f"Incomplete ROI geometry for image {image}")
+    sizes = analyser.loc[:, list(cols)].dropna().to_numpy(dtype=float)
+    if not len(sizes):
+        return infer_roi_count(analyser)
+    if not np.all(sizes == sizes[0]) or np.any(sizes <= 0) or np.any(sizes != np.rint(sizes)):
+        raise ValueError(f"Inconsistent ROI dimensions for image {image}; analyze one geometry at a time")
+    return int(np.prod(sizes[0]))
 
 
 def choose_rois(settings: Settings, n_rois: int) -> list[int]:
@@ -527,6 +624,10 @@ def make_survival_data(base: pd.DataFrame, valid_scan: np.ndarray,
     data["n_initial"] = n_initial
     data["n_survived"] = n_survived
     data = data.loc[valid_scan & (n_initial > 0)].copy()
+    print("Total shots:", len(data))
+    print("Valid scan shots:", np.sum(valid_scan))
+    print("Shots with valid initial atoms:", np.sum(n_initial > 0))
+    print("Shots used for survival:", np.sum(valid_scan & (n_initial > 0)))
     return data
 
 
@@ -682,20 +783,18 @@ def fit_curve(x, y, sem, model: str, fit_min=None, fit_max=None,
 
 
 class PlotManager:
-    def __init__(self, settings: Settings, dataset_label: str, *, embedded: bool = False):
+    def __init__(self, settings: Settings, dataset_label: str, *, paths=None, overrides=None, embedded=False):
         self.settings = settings
+        self.paths = paths if paths is not None else pd.Series(dtype=str)
+        self.overrides = dict(overrides or {})
         self.embedded = embedded
-        self.paths = pd.Series(dtype=str)
-        self.overrides: dict = {}
         self.dataset_label = dataset_label
         self.figure_ids = itertools.count(100)
         self.figures: list[tuple[str, plt.Figure]] = []
         self.tables: dict[str, pd.DataFrame] = {}
         self.fits: list[dict] = []
-        if self.embedded:
-            return
         # Avoid stale plots in Lyse across switches between analyses.
-        for identifier in plt.get_fignums():
+        for identifier in ([] if embedded else plt.get_fignums()):
             if identifier in FIGURE_IDS:
                 try:
                     plt.close(identifier)
@@ -703,14 +802,10 @@ class PlotManager:
                     pass
 
     def figure(self, name: str, figsize=(10, 6)):
-        if self.embedded:
-            fig = Figure(figsize=figsize)
-            self.figures.append((name, fig))
-            return fig
         number = next(self.figure_ids)
         if number >= FIGURE_IDS.stop:
             raise RuntimeError("Too many figures; expand FIGURE_IDS")
-        fig = plt.figure(number, figsize=figsize)
+        fig = Figure(figsize=figsize) if self.embedded else plt.figure(number, figsize=figsize)
         fig.clear()
         self.figures.append((name, fig))
         return fig
@@ -782,7 +877,7 @@ def plot_metric(manager: PlotManager, settings: Settings, table: pd.DataFrame,
             err = points[sem_name].to_numpy(dtype=float)
             legend = (f"{settings.series}={series_value:g} {settings.series_unit}"
                       if series_value is not None else label)
-            plot = ax.errorbar(x, y, yerr=err, fmt="o-", capsize=3, markersize=5, label=legend)
+            plot = ax.errorbar(x, y, yerr=err if np.isfinite(err).any() else None, fmt="o-", capsize=3, markersize=5, label=legend)
             if fit_enabled and settings.fit != "none":
                 kwargs = {}
                 if metric == "survival":
@@ -822,7 +917,7 @@ def plot_metric(manager: PlotManager, settings: Settings, table: pd.DataFrame,
             ax.set_ylabel(axis_label(settings.y, settings.y_unit))
             for row_i in range(data.shape[0]):
                 for col_i in range(data.shape[1]):
-                    if np.isfinite(data[row_i, col_i]) and data.size <= 200:
+                    if np.isfinite(data[row_i, col_i]):
                         ax.text(col_i, row_i, f"{data[row_i, col_i]:.3f}" if metric != "fluorescence"
                                 else f"{data[row_i, col_i]:.1f}", ha="center", va="center",
                                 fontsize=8, color="white" if data[row_i, col_i] > np.nanmean(data) else "black")
@@ -839,11 +934,11 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
         print("Individual tweezer survival curves require Analysis_Scan_Mode='1D'; skipping")
         return
     chosen = plotted_rois(settings, rois)
-    stem = f"survival_{pair_name.replace('->', '_to_')}_per_tweezer"
-    fig = manager.figure(stem, figsize=(12, 7))
-    ax = fig.add_subplot(111)
-
-    tables = []
+    if settings.per_tweezer:
+        fig = manager.figure(f"survival_{pair_name}_per_tweezer", figsize=(12, 7))
+        ax = fig.add_subplot(111)
+    else:
+        ax = None
     for roi in chosen:
         j = rois.index(roi)
         series = make_survival_data(base, valid, initial[:, [j]], final[:, [j]],
@@ -853,9 +948,6 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
         grouped = summarize_survival(series, aggregation_axes(settings))
         if grouped.empty:
             continue
-        table = grouped.copy()
-        table.insert(0, "tweezer", roi)
-        tables.append(table)
         if settings.series:
             # Keep color per ROI while distinguishing series by line style.
             groups = list(grouped.groupby(settings.series, sort=True))
@@ -866,13 +958,16 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
             x = points[settings.x].to_numpy(dtype=float)
             y = points["survival"].to_numpy(dtype=float)
             err = points["sem"].to_numpy(dtype=float)
-            label = f"TW {roi}" + (f"; {settings.series}={series_val:g}" if series_val is not None else "")
-            handle = ax.errorbar(x, y, yerr=err, fmt="o-", capsize=2,
-                                 markersize=3, linewidth=1, label=label)
             fitted = fit_curve(x, y, err, settings.fit, settings.fit_x_min,
                                settings.fit_x_max, points["n_initial"], points["n_survived"])
             manager.record_fit(fitted, "survival", pair_name, roi=roi, series=series_val)
-            draw_fit(ax, x, fitted, handle[0].get_color())
+            if ax is not None:
+                label = f"TW {roi}" + (f"; {settings.series}={series_val:g}" if series_val is not None else "")
+                handle = ax.errorbar(x, y, yerr=err, fmt="o-", capsize=2,
+                                     markersize=3, linewidth=1, label=label)
+                draw_fit(ax, x, fitted, handle[0].get_color())
+    if ax is None:
+        return
     ax.set_xlabel(axis_label(settings.x, settings.x_unit))
     ax.set_ylabel(f"P(image {pair_name[-1]} occupied | image {pair_name[0]} occupied)")
     ax.set_ylim(-0.05, 1.05)
@@ -882,12 +977,27 @@ def plot_per_tweezer_survival(manager: PlotManager, settings: Settings, base: pd
         ax.legend(ncol=4, fontsize=7, loc="upper center", bbox_to_anchor=(0.5, -0.12))
     fig.tight_layout()
     fig.subplots_adjust(bottom=0.20)
-    if tables:
-        manager.tables[stem] = (
-        pd.concat(tables, ignore_index=True)
-        .sort_values(["tweezer", *aggregation_axes(settings)])
-        .reset_index(drop=True)
-    )
+
+
+def print_loss_valley_arrays(manager: PlotManager, pair_name: str, series_values, n_rois: int):
+    """Print fitted centers in the original global units, indexed by tweezer ID."""
+    settings = manager.settings
+    arrays = {value: np.full(n_rois, np.nan) for value in series_values}
+    for row in manager.fits:
+        if (row["metric"] == "survival" and row["model"] == "gaussian_loss"
+                and row["image_pair_or_number"] == pair_name and row["roi"] is not None):
+            arrays[row["series"]][row["roi"] - 1] = row["center"] / settings.x_scale
+
+    for series_value, valley_array in arrays.items():
+        if settings.series:
+            print(f"Image {pair_name}, {settings.series}={float(series_value)!r} {settings.series_unit}".rstrip())
+        elif len(settings.pairs) > 1:
+            print(f"Image {pair_name}")
+        values = ", ".join(
+            repr(float(value)) if np.isfinite(value) else "np.nan"
+            for value in valley_array
+        )
+        print(f"\nvalley_array = np.array([{values}])")
 
 
 def plot_per_tweezer_metric(manager, settings, grouped, rois, image, fixed, metric):
@@ -921,7 +1031,7 @@ def plot_per_tweezer_metric(manager, settings, grouped, rois, image, fixed, metr
     fig.subplots_adjust(bottom=0.20)
 def plot_average_array(manager, settings, analyser, valid, image, fixed):
     
-    n_rois = infer_roi_count(analyser)
+    n_rois = image_roi_count(analyser, image)
     side = math.isqrt(n_rois)
 
     if side * side != n_rois:
@@ -1036,6 +1146,9 @@ def plot_average_orca_image(manager, settings, df, analyser, valid, image, fixed
     selected_analyser = analyser.iloc[np.flatnonzero(valid)]
     # Read ROI geometry directly from FluoAnalyser_tweez results.
     def read_geometry(name):
+        image_name_specific = name + IMAGE_SUFFIX[image]
+        if image_name_specific in selected_analyser.columns:
+            name = image_name_specific
         if name not in selected_analyser.columns:
             raise ValueError(
                 f"Missing {name}. Rerun FluoAnalyser_tweez "
@@ -1219,16 +1332,12 @@ def run_analysis(df: pd.DataFrame, analyser: pd.DataFrame, settings: Settings,
     # print(f"Number of columns: {len(analyser.columns)}")
     # print(analyser.columns.tolist())
     # print("-----------------------------------------\n")
-    rois = choose_rois(settings, n_rois)
-    #print(f"Analyzing {len(rois)} of {n_rois} ROIs; requested metrics: {settings.metrics}")
+    # For rearrangement, occupancy/survival use the geometry of each image.
+    rearranged = (any(truth(v) for v in global_series(df, "rearrangement"))
+                  if "rearrangement" in df.columns else False)
+    if rearranged and settings.roi_set == "target_4x4" and "rearrangement_target_n" in analyser:
+        raise ValueError("For this 6x6 target use Analysis_ROI_Set='all' or target-image indices in 'selected'.")
     base, valid, fixed = scan_measurements(df, settings)
-    manager.paths = global_series(df.iloc[np.flatnonzero(valid)], "filepath").copy()
-    if manager.embedded:
-        manager.dataset_label = dataset_label(manager.paths)
-        if fixed:
-            manager.overrides["Analysis_Fixed_Values"] = ";".join(
-                f"{name}={value!r}" for name, value in fixed.items()
-            )
     axes = aggregation_axes(settings)
     # Average tweezer occupancy probability.
     if settings.average_array:
@@ -1240,8 +1349,16 @@ def run_analysis(df: pd.DataFrame, analyser: pd.DataFrame, settings: Settings,
         for image in settings.images:
             plot_average_orca_image(manager, settings, df, analyser, valid, image, fixed)
     if "survival" in settings.metrics:
+        print_valleys = settings.mode == "1d" and settings.fit == "gaussian_loss"
         for initial_image, final_image in settings.pairs:
             pair_name = f"{initial_image}->{final_image}"
+            if rearranged and initial_image == 1:
+                print(f"Skipping {pair_name}: rearrangement changes atomic positions; use target filling or IM2->IM3 survival.")
+                continue
+            n_pair = image_roi_count(analyser, final_image)
+            if image_roi_count(analyser, initial_image) != n_pair:
+                raise ValueError(f"Cannot compare different ROI geometries for {pair_name}")
+            rois = choose_rois(settings, n_pair)
             optional = len(settings.pairs) > 1 and final_image == 3
             initial = load_matrix(analyser, rois, initial_image, "occupied", optional=optional)
             final = load_matrix(analyser, rois, final_image, "occupied", optional=optional)
@@ -1256,11 +1373,15 @@ def run_analysis(df: pd.DataFrame, analyser: pd.DataFrame, settings: Settings,
                             f"P(image {final_image} occupied | image {initial_image} occupied)",
                             "survival", "sem", f"Survival {pair_name}",
                             f"survival_{initial_image}_to_{final_image}", fixed)
-            if settings.per_tweezer and not grouped.empty:
+            if (settings.per_tweezer or print_valleys) and not grouped.empty:
                 plot_per_tweezer_survival(manager, settings, base, valid, initial,
                                           final, rois, pair_name, fixed)
+            if print_valleys:
+                series_values = np.unique(base.loc[valid, settings.series]) if settings.series else [None]
+                print_loss_valley_arrays(manager, pair_name, series_values, n_pair)
 
     for image in settings.images:
+        rois = choose_rois(settings, image_roi_count(analyser, image))
         if "fluorescence" in settings.metrics:
             matrix = load_matrix(analyser, rois, image, "integral", optional=(image == 3))
             if matrix is not None and np.any(np.isfinite(matrix)):
@@ -1298,6 +1419,11 @@ def dataset_label(paths: pd.Series) -> str:
                      for day, values in sorted(grouped.items()))
 
 
+def safe_output_stem(name: str) -> str:
+    """Safe file names for the existing GUI Export PNG + CSV function."""
+    return re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name)).strip("_")[:100] or "analysis"
+
+
 def filename_stem(paths: pd.Series, title: str) -> str:
     names = [ntpath.basename(str(p)) for p in paths]
     date = names[-1][:10] if names else "unknown-date"
@@ -1309,14 +1435,6 @@ def filename_stem(paths: pd.Series, title: str) -> str:
     return f"{date}_{span}_n{len(paths)}_{digest}_{safe_title}"
 
 
-def safe_output_stem(name: str) -> str:
-    """Keep plot and table names usable as Windows and POSIX filenames."""
-    stem = re.sub(r"[^a-zA-Z0-9_.-]+", "_", name.replace("->", "_to_")).strip("._")
-    if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", stem.partition(".")[0], re.IGNORECASE):
-        return f"_{stem}"
-    return stem or "result"
-
-
 def save_outputs(manager: PlotManager, paths: pd.Series):
     settings = manager.settings
     # Consistent with original script: parent of the individual run folder.
@@ -1326,12 +1444,12 @@ def save_outputs(manager: PlotManager, paths: pd.Series):
         outdir.mkdir(parents=True, exist_ok=True)
     if settings.save_plots:
         for name, fig in manager.figures:
-            path = outdir / f"{stem}_{safe_output_stem(name)}.png"
+            path = outdir / f"{stem}_{name}.png"
             fig.savefig(path, dpi=200, bbox_inches="tight")
             print(f"Saved plot: {path}")
     if settings.save_csv:
         for name, table in manager.tables.items():
-            path = outdir / f"{stem}_{safe_output_stem(name)}.csv"
+            path = outdir / f"{stem}_{name}.csv"
             table.to_csv(path, index=False)
             print(f"Saved numerical results: {path}")
         if manager.fits:
@@ -1339,27 +1457,185 @@ def save_outputs(manager: PlotManager, paths: pd.Series):
             pd.DataFrame(manager.fits).to_csv(path, index=False)
             print(f"Saved fit parameters: {path}")
     if manager.fits:
-        print("\nFIT RESULTS:")
-        print(pd.DataFrame(manager.fits).to_string(index=False))
+        pass
+      #  print("\nFIT RESULTS:")
+       # print(pd.DataFrame(manager.fits).to_string(index=False))
+
+
+def summarize_rearrangement_attempts(df: pd.DataFrame, manager: PlotManager, settings: Settings):
+    """Use all selected attempts, before reservoir eligibility filtering."""
+    if "rearrangement" not in df.columns:
+        return
+    rearranged = np.array([truth(v) for v in global_series(df, "rearrangement")])
+    if not np.any(rearranged):
+        return
+    analyser = df[ANALYSER_GROUP].copy()
+    if isinstance(analyser.columns, pd.MultiIndex):
+        analyser.columns = analyser.columns.get_level_values(0)
+    required = ("n_atoms_first", "rearrangement_target_n", "n_atoms_image2_target", "rearrangement_valid")
+    if not all(c in analyser.columns for c in required):
+        print("No new target-count results. Rerun the single-shot analyzer for the 6x6 target.")
+        return
+    base, valid, fixed = scan_measurements(df, settings)
+    use = rearranged & valid
+    target = analyser["rearrangement_target_n"].to_numpy(dtype=float)[use]
+    initial = analyser["n_atoms_first"].to_numpy(dtype=float)[use]
+    final = analyser["n_atoms_image2_target"].to_numpy(dtype=float)[use]
+    if not len(target):
+        return
+    if not np.isfinite(target).all() or not np.isfinite(initial).all() or np.any(target != target[0]) or target[0] <= 0:
+        raise ValueError("Incomplete or mixed target metadata. Reanalyze only shots with the same target.")
+    n = int(target[0])
+    eligible = initial >= n
+    saved_eligible = np.array([truth(v) for v in analyser["rearrangement_valid"]])[use]
+    if not np.array_equal(eligible, saved_eligible):
+        raise ValueError("Saved rearrangement validity disagrees with initial atom count.")
+    if np.any(eligible & (~np.isfinite(final) | (final < 0) | (final > n) | (final != np.rint(final)))):
+        raise ValueError("Eligible shots lack valid IM2 target counts; rerun single-shot analysis.")
+    perfect = eligible & (final == n)
+    rows = base.loc[use].copy()
+    rows["filepath"] = global_series(df, "filepath").to_numpy()[use]
+    rows["initial_atoms"] = initial.astype(int)
+    rows["target_atoms"] = n
+    rows["eligible"] = eligible
+    rows["final_atoms"] = np.where(eligible, final, np.nan)
+    rows["defect_free"] = perfect
+    manager.tables["rearrangement_attempts"] = rows.reset_index(drop=True)
+    summary = []
+    for key, block in rows.groupby(aggregation_axes(settings), sort=True, dropna=False):
+        key = key if isinstance(key, tuple) else (key,)
+        n_attempts = len(block)
+        n_eligible = int(block.eligible.sum())
+        n_perfect = int(block.defect_free.sum())
+        summary.append(dict(zip(aggregation_axes(settings), key),
+                            target_atoms=n, attempts=n_attempts, eligible_shots=n_eligible,
+                            defect_free_shots=n_perfect, reservoir_availability=n_eligible/n_attempts,
+                            conditional_filling=block.final_atoms.mean()/n if n_eligible else np.nan,
+                            conditional_filling_sem=block.final_atoms.std(ddof=1)/(n*np.sqrt(n_eligible)) if n_eligible > 1 else np.nan,
+                            conditional_defect_free=n_perfect/n_eligible if n_eligible else np.nan,
+                            overall_defect_free=n_perfect/n_attempts))
+    manager.tables["rearrangement_summary"] = pd.DataFrame(summary)
+    print("\nREARRANGEMENT PREPARATION STATISTICS (before eligibility filter):")
+    print(manager.tables["rearrangement_summary"].to_string(index=False))
+    if len(summary) == 1:
+        result = summary[0]
+        fig = manager.figure("rearrangement_filling", figsize=(9, 5))
+        ax = fig.add_subplot(111)
+        names = ["Mean target\nfilling", "Defect-free\n(eligible)", "Defect-free\n(all shots)", "Reservoir\navailability"]
+        values = 100 * np.asarray([result["conditional_filling"], result["conditional_defect_free"],
+                                  result["overall_defect_free"], result["reservoir_availability"]])
+        colors = ["#00866b", "#336eaa", "#855399", "#7d8b97"]
+        bars = ax.bar(range(4), np.nan_to_num(values, nan=0.0), color=colors, width=.62)
+        for bar, value in zip(bars, values):
+            ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 2.0,
+                    f"{value:.2f}%" if np.isfinite(value) else "N/A", ha="center", va="bottom",
+                    fontsize=12, fontweight="bold")
+        ax.set_xticks(range(4), names)
+        ax.set_ylabel("Probability / filling (%)")
+        ax.set_ylim(0, 112)
+        ax.grid(axis="y", alpha=.2)
+        ax.set_title(f"{n}-site rearrangement — {result['eligible_shots']}/{result['attempts']} eligible shots\n"
+                     f"{result['defect_free_shots']} defect-free shots")
+        fig.tight_layout()
+
+        counts = np.bincount(final[eligible].astype(int), minlength=n+1)
+        manager.tables["rearrangement_final_atom_histogram"] = pd.DataFrame({"atoms": np.arange(n+1), "shots": counts})
+        fig = manager.figure("rearrangement_final_atom_histogram", figsize=(8, 5))
+        ax = fig.add_subplot(111)
+        ax.bar(np.arange(n+1), counts, color="#52748d", width=.85)
+        ax.bar(n, counts[n], color="#00866b", width=.85)
+        ax.set(xlabel="Atoms in target array (eligible shots)", ylabel="Occurrences",
+               title=f"Target preparation — {n} atoms")
+        ax.text(.03, .95, f"Eligible: {eligible.sum()}/{len(eligible)}\nPerfect: {perfect.sum()}/{eligible.sum()} eligible" if eligible.any() else "No eligible shots",
+                transform=ax.transAxes, ha="left", va="top")
+        fig.tight_layout()
+    else:
+        for column, title in (("conditional_filling", "Mean target filling"),
+                              ("conditional_defect_free", "Defect-free probability (eligible)"),
+                              ("overall_defect_free", "Defect-free probability (all shots)"),
+                              ("reservoir_availability", "Reservoir availability")):
+            table = manager.tables["rearrangement_summary"].copy()
+            sem_column = "conditional_filling_sem" if column == "conditional_filling" else "_no_error"
+            if sem_column == "_no_error":
+                table[sem_column] = np.nan
+            plot_metric(manager, settings, table, "occupancy", title, column, sem_column,
+                        title, f"rearrangement_{column}", fixed, fit_enabled=False)
 
 
 def analyze_dataframe(dataframe: pd.DataFrame, display: bool = True, *,
                       overrides: dict | None = None, explicit_selection: bool = False,
                       embedded: bool = False) -> PlotManager | None:
-    """Run on a Lyse dataframe or on the exact sequence selection supplied by the GUI."""
+    """Testable entry point: accepts the same dataframe returned by lyse.data()."""
     if dataframe.empty:
         raise RuntimeError("Lyse has no loaded shots")
     if "filepath" not in dataframe:
         raise KeyError("Lyse dataframe has no filepath column")
     if ANALYSER_GROUP not in dataframe:
         raise KeyError(f"Lyse dataframe lacks results group {ANALYSER_GROUP!r}")
-    settings = effective_settings(dataframe.iloc[-1], overrides)
+    # For the GUI, users select the acquisition explicitly. For Lyse's
+    # automatic routine, use the mode of the latest shot and keep its new
+    # cooling scan separate from earlier rearrangement/ordinary experiments.
+    flags = cooling_scan_flags(dataframe)
+    if explicit_selection:
+        cooling = is_cooling_scan(dataframe)
+        attempts = dataframe.copy()
+    else:
+        cooling = bool(flags[-1])
+        same_mode = dataframe.iloc[np.flatnonzero(flags == cooling)].copy()
+        attempts = latest_cooling_sequence(same_mode) if cooling else select_matching_settings(same_mode)
+
+    effective_overrides = dict(LYSE_OVERRIDES if overrides is None else overrides)
+    if cooling:
+        # Legacy PH or imaging overrides must not choose IM1->IM2. Explicit
+        # GUI settings (or a copied cooling preset) may refine the defaults.
+        preset = rearrangement_cooling_defaults(attempts)
+        custom_cooling = overrides is not None and (
+            explicit_selection or any(overrides.get(k) in (REARR_COOL_FREQ, REARR_COOL_POWER)
+                                      for k in ("Analysis_X_Param", "Analysis_Y_Param")))
+        if custom_cooling:
+            preset.update(effective_overrides)
+        else:
+            for name in ("Analysis_Enable", "Analysis_Save_Plots", "Analysis_Save_CSV"):
+                if name in effective_overrides:
+                    preset[name] = effective_overrides[name]
+        effective_overrides = preset
+
+    if attempts.empty:
+        raise RuntimeError("No matching shots")
+    settings = effective_settings(attempts.iloc[-1], effective_overrides)
     if not settings.enabled:
         print("Analysis_Enable=False on latest shot: no plots requested")
         return None
-    df = dataframe if explicit_selection else select_matching_settings(dataframe)
-    df = filter_rearrangement(df)
+    if cooling:
+        for name in ("rearrangement", "second_shot", "third_shot"):
+            if not all(truth(v) for v in global_series(attempts, name)):
+                raise ValueError(f"Cooling scan requires {name}=True on each shot.")
+        if "survival" in settings.metrics and settings.pairs != ((2, 3),):
+            raise ValueError("Use IM2->IM3 survival for rearrangement cooling scans.")
+        if 1 in settings.images:
+            raise ValueError("Cooling scan ROIs refer to the target array; select only images 2 and 3.")
+        duration = numeric_column(attempts, "RearrangementCooling_duration")
+        if not np.isfinite(duration).all() or not np.allclose(duration, duration[0], rtol=0, atol=1e-9):
+            raise ValueError("Select scans of one fixed RearrangementCooling_duration at a time.")
+    paths = global_series(attempts, "filepath")
+    if attempts.empty:
+        raise RuntimeError("No matching shots")
+    manager = PlotManager(settings, dataset_label(paths), paths=paths,
+                          overrides=effective_overrides, embedded=embedded)
+    if "rearrangement" in attempts.columns:
+        flags = np.asarray([truth(v) for v in global_series(attempts, "rearrangement")])
+        if flags.any() and not flags.all():
+            raise ValueError("Select rearrangement shots separately from non-rearrangement shots.")
+    if not cooling:
+        summarize_rearrangement_attempts(attempts, manager, settings)
+    df = filter_rearrangement(attempts)
+    manager.eligible_paths = global_series(df, "filepath")
     if df.empty:
+        if manager.tables:
+            save_outputs(manager, global_series(attempts, "filepath"))
+            if display and not embedded and manager.figures:
+                plt.show()
+            return manager
         raise RuntimeError("No shots remain after analysis and rearrangement filtering")
     analyser = df[ANALYSER_GROUP].copy()
 
@@ -1369,15 +1645,11 @@ def analyze_dataframe(dataframe: pd.DataFrame, display: bool = True, *,
 
     if analyser.columns.duplicated().any():
         raise ValueError("Duplicate analyser columns after flattening")
-    if explicit_selection:
-        analyser = analyser.dropna(axis=1, how="all")
-    manager = PlotManager(settings, dataset_label(global_series(df, "filepath")), embedded=embedded)
-    if overrides is not None:
-        manager.overrides = dict(overrides)
+    if cooling:
+        cooling_target_geometry(analyser)
     run_analysis(df, analyser, settings, manager)
-    if not embedded:
-        save_outputs(manager, global_series(df, "filepath"))
-    if display and manager.figures:
+    save_outputs(manager, global_series(attempts, "filepath"))
+    if display and not embedded and manager.figures:
         plt.show()
     return manager
 

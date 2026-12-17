@@ -105,7 +105,7 @@ SISYPHUS_IMG_SETPOINT_V = safe_setpoint(GLOBALS["SisyphusImg_SetPoint"], "Sisyph
 SISYPHUS_IMG_2_SETPOINT_V = safe_setpoint(GLOBALS["SisyphusImg_SetPoint_2"], "Sisyphus imaging 2", 5.3)
 SISYPHUS_MJ0_SETPOINT_V = safe_setpoint(GLOBALS["SisyphusMJ0_SetPoint"], "Sisyphus MJ0", 5.3)
 SISYPHUS_MJ1_SETPOINT_V = safe_setpoint(GLOBALS["SisyphusMJ1_SetPoint"], "Sisyphus MJ1", 5.3)
-
+SISYPHUS_REARR_COOL_SETPOINT_V = safe_setpoint(GLOBALS["RearrangementCooling_SetPoint"], "Sisyphus rearrangement cooling", 5.3)
 
 # Imaging PID: allowed range 0–1 V
 IMAGING_SETPOINT_V = safe_setpoint(GLOBALS["ImagingFluo_SetPoint"],"Imaging")
@@ -126,8 +126,63 @@ delta_imaging = 0
 aom_dark_before_shutter = 2*usec
 
 # Optional single RR probe after the existing parametric excitation (IM1 -> IM2).
+# Optional precooling immediately before the IM2 -> IM3 dark lifetime.
+# The dark hold is measured from the zero-power QRF entry to the next cooling entry.
+# Independent cooling spectroscopy on the final rearranged array (IM2 -> IM3).
+# False preserves the original experimental sequence.
+rearrangement_cooling_scan = bool(GLOBALS.get("rearrangementcooling_scan", False))
+if rearrangement_cooling_scan:
+    if not (GLOBALS["rearrangement"] and GLOBALS["second_shot"] and GLOBALS["third_shot"] and sel_tweezer and sel_fluo_image and sel_imaging_beam == "abs" and not sel_abs_image and co and "orca" in sel_camera_fluo and "orca_extra" not in sel_camera_fluo):
+        raise ValueError("rearrangementcooling_scan requires rearrangement and three-image ORCA tweezer fluorescence.")
+    if GLOBALS["n_loop"] != 1:
+        raise ValueError("Use n_loop=1 for rearrangementcooling_scan.")
+    if GLOBALS["FluoCoolingPulsing"]:
+        raise ValueError("Use FluoCoolingPulsing=False for rearrangementcooling_scan.")
+    # Do not let the scanned values affect cooling before the reference image.
+    conflicts = ("rearrangementcooling", "MJ0_Spectroscopy", "MJ1_Spectroscopy", "MJ0_after_rearrangement", "Parametric_heating", "Parametric_RR", "RR_oscillation", "release_recapture", "vacuum_lifetime", "vacuum_dark_lifetime")
+    active = [name for name in conflicts if GLOBALS.get(name, False)]
+    if active:
+        raise ValueError("Disable these modes for rearrangementcooling_scan: " + ", ".join(active))
+    rearr_scan_duration = float(GLOBALS["RearrangementCooling_duration"])
+    rearr_scan_freq = float(GLOBALS["RearrangementCooling_Frq"])
+    rearr_scan_setpoint = float(GLOBALS["RearrangementCooling_SetPoint"])
+    if not math.isfinite(rearr_scan_duration) or rearr_scan_duration < 15*dt:
+        raise ValueError("RearrangementCooling_duration must be at least 15*dt.")
+    if not math.isclose(rearr_scan_duration, round(rearr_scan_duration/dt)*dt, rel_tol=0, abs_tol=1e-6*dt):
+        raise ValueError("RearrangementCooling_duration must be an integer multiple of dt.")
+    if not math.isfinite(rearr_scan_freq):
+        raise ValueError("RearrangementCooling_Frq must be finite.")
+    if not math.isfinite(rearr_scan_setpoint) or not 0 <= rearr_scan_setpoint <= 5.3:
+        raise ValueError("RearrangementCooling_SetPoint must be in the existing 0–5.3 V range.")
+
+dark_lifetime = bool(GLOBALS.get("vacuum_dark_lifetime", False))
+if dark_lifetime:
+    if not (GLOBALS["second_shot"] and GLOBALS["third_shot"] and sel_tweezer and sel_fluo_image and sel_imaging_beam == "abs" and not sel_abs_image and co and "orca" in sel_camera_fluo and "orca_extra" not in sel_camera_fluo):
+        raise ValueError("vacuum_dark_lifetime requires three-image ORCA tweezer fluorescence.")
+    if GLOBALS["release_recapture"] or GLOBALS["MJ0_after_rearrangement"]:
+        raise ValueError("Disable release_recapture and MJ0_after_rearrangement for vacuum_dark_lifetime.")
+    dark_precool_duration = float(GLOBALS.get("SisyphusPreDark_duration", 0.0))
+    dark_hold_requested = float(GLOBALS["holdTime_between_images_2_3"])
+    if not math.isfinite(dark_precool_duration) or (dark_precool_duration != 0 and dark_precool_duration < 15*dt):
+        raise ValueError("SisyphusPreDark_duration must be zero or at least 15*dt.")
+    if not math.isfinite(dark_hold_requested) or dark_hold_requested < 0:
+        raise ValueError("holdTime_between_images_2_3 must be finite and nonnegative.")
+    for name, duration in (("SisyphusPreDark_duration", dark_precool_duration), ("holdTime_between_images_2_3", dark_hold_requested)):
+        if not math.isclose(duration, round(duration/dt)*dt, rel_tol=0, abs_tol=1e-6*dt):
+            raise ValueError(f"{name} must be an integer multiple of dt.")
+    # TABLE_MODE_OFF holds its trigger high for 5*dt; leave a distinct low interval.
+    if 0 < dark_hold_requested < 10*dt:
+        raise ValueError("Dark hold must be zero (control) or at least 10*dt.")
+    dark_hold = max(dark_hold_requested, 10*dt)
+    if dark_hold_requested == 0:
+        print(f"Dark lifetime zero-hold control: using the minimum {dark_hold/us:.3f} us QRF interval.")
+
+rr_oscillation = bool(GLOBALS.get("RR_oscillation", False))
 parametric_rr = bool(GLOBALS.get("Parametric_RR", False))
 parametric_rr_slm = bool(GLOBALS.get("Parametric_RR_SLM", False))
+rr_oscillation_slm = bool(GLOBALS.get("RR_oscillation_SLM", False))
+# Conventional PH retains its existing two triggers by default.
+ph_slm = parametric_rr_slm if parametric_rr else bool(GLOBALS.get("Parametric_heating_SLM", True))
 if parametric_rr:
     if not (GLOBALS["Parametric_heating"] and GLOBALS["second_shot"] and not GLOBALS["third_shot"] and sel_tweezer and sel_fluo_image and sel_imaging_beam == "abs" and not sel_abs_image and co and "orca" in sel_camera_fluo):
         raise ValueError("Parametric_RR requires Parametric_heating, two-image tweezer fluorescence and ORCA-only detection.")
@@ -150,6 +205,55 @@ if parametric_rr:
     if not math.isfinite(parametric_rr_extra_hold) or parametric_rr_extra_hold < 0:
         raise ValueError("holdTime_between_images_1_2 must be finite and nonnegative.")
 
+# Optional continuous Sisyphus cooling during either PH mode.
+# Default False preserves the existing PH and PH+RR sequences.
+parametric_cooling = bool(GLOBALS["Parametric_heating"] and GLOBALS["second_shot"] and GLOBALS.get("Parametric_heating_cooling", False))
+if parametric_cooling:
+    if not (sel_tweezer and sel_fluo_image and sel_imaging_beam == "abs" and not sel_abs_image and co and "orca" in sel_camera_fluo and "orca_extra" not in sel_camera_fluo and not GLOBALS["third_shot"]):
+        raise ValueError("Parametric_heating_cooling requires two-image ORCA tweezer fluorescence.")
+    if GLOBALS["n_loop"] != 1:
+        raise ValueError("Use n_loop=1 for Parametric_heating_cooling.")
+    active_modes = [mode for mode in ("RR_oscillation", "MJ0_Spectroscopy", "MJ1_Spectroscopy", "MJ0_after_rearrangement", "release_recapture", "rearrangement", "vacuum_lifetime", "vacuum_dark_lifetime") if GLOBALS.get(mode, False)]
+    if active_modes:
+        raise ValueError("Parametric_heating_cooling conflicts with: " + ", ".join(active_modes))
+    ph_cooling_precool = float(GLOBALS.get("SisyphusPreRelease_duration", 0.0))
+    if not math.isfinite(ph_cooling_precool) or (ph_cooling_precool != 0 and ph_cooling_precool < 15*dt):
+        raise ValueError("SisyphusPreRelease_duration must be zero or at least 15*dt.")
+    if not math.isclose(ph_cooling_precool, round(ph_cooling_precool/dt)*dt, rel_tol=0, abs_tol=1e-6*dt):
+        raise ValueError("SisyphusPreRelease_duration must be an integer multiple of dt.")
+
+# RR uses the standard two-image ORCA sequence, as does Parametric_RR.
+if rr_oscillation:
+    if not (GLOBALS["second_shot"] and sel_tweezer and sel_fluo_image and sel_imaging_beam == "abs" and not sel_abs_image and co and "orca" in sel_camera_fluo and "orca_extra" not in sel_camera_fluo):
+        raise ValueError("RR_oscillation requires the standard two-image ORCA tweezer fluorescence sequence.")
+    conflicting_modes = ["Parametric_heating", "Parametric_RR", "MJ0_Spectroscopy", "MJ1_Spectroscopy", "MJ0_after_rearrangement", "release_recapture", "rearrangement", "third_shot", "vacuum_lifetime", "vacuum_dark_lifetime"]
+    active_modes = [f"{mode} = {GLOBALS[mode]!r} ({type(GLOBALS[mode]).__name__})" for mode in conflicting_modes if GLOBALS.get(mode, False)]
+    if active_modes:
+        raise ValueError("RR_oscillation conflicts with: " + ", ".join(active_modes))
+    if GLOBALS["n_loop"] != 1:
+        raise ValueError("Use n_loop=1 for RR_oscillation.")
+
+# Shared two-trigger SLM protocol. The separate Blink program displays A
+# before the shot, then queues B and A. No extra startup rising edge.
+slm_switching = bool(GLOBALS["second_shot"] and ((rr_oscillation and rr_oscillation_slm) or (GLOBALS["Parametric_heating"] and ph_slm)))
+slm_update_times = []
+slm_trigger_width = 100*us
+slm_settle_time = 10*ms
+if slm_switching:
+    slm_settle_time = float(GLOBALS.get("SLM_settle_time", 10*ms))
+    if not math.isfinite(slm_settle_time) or slm_settle_time < 10*ms:
+        raise ValueError("SLM_settle_time must be finite and at least 10 ms.")
+    if not math.isclose(slm_settle_time, round(slm_settle_time/dt)*dt, rel_tol=0, abs_tol=1e-6*dt):
+        raise ValueError("SLM_settle_time must be an integer multiple of dt.")
+
+def slm_update(when, label):
+    SLM_trigger.go_high(when)
+    SLM_trigger.go_low(when + slm_trigger_width)
+    slm_update_times.append(when)
+    ready = when + slm_trigger_width + slm_settle_time
+    print(f"SLM trigger {len(slm_update_times)}: {label} at {when/ms:.6f} ms; settled by {ready/ms:.6f} ms (programmed)")
+    return ready
+
 start()
 t+=dt
 
@@ -160,6 +264,8 @@ Shutter_ImagingBlue.go_high(t)
 t += shutter_time_close + 2*dt
 
 awg_trigger.go_low(t)
+if slm_switching:
+    SLM_trigger.go_low(t)
 # Always provide the VVA bias, including when heating is disabled.
 vva_segment(
     t,
@@ -542,7 +648,7 @@ for i in range(0,GLOBALS['n_loop']):
 
                 # Precooling before imaging.
                 Setpoint_Sisyphus.constant(t, SISYPHUS_PRECOOL_SETPOINT_V)
-                t += NEW_TABLE_LINE('Sisyphus', t + 2*dt, ( GLOBALS['Red_MOT_Frq_fin'] + 0.5 * GLOBALS['SisyphusPrecool_Frq'] ) / 1e6, SISYPHUS_QRF_POWER_DBM, 50 * ms)
+                t += NEW_TABLE_LINE('Sisyphus', t + 2*dt, ( GLOBALS['Red_MOT_Frq_fin'] + 0.5 * GLOBALS['SisyphusPrecool_Frq'] ) / 1e6, SISYPHUS_QRF_POWER_DBM, 20 * ms)
 
                 t += 5 * dt
                 sisyphus_off_and_zero(t)
@@ -649,7 +755,7 @@ for i in range(0,GLOBALS['n_loop']):
                 #NEW_TABLE_LINE('Sisyphus', t + 2*dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*GLOBALS['SisyphusImg_Frq'])/1e6, SISYPHUS_QRF_POWER_DBM, GLOBALS['FluoImaging_duration'])
                 imaging_red_freq = (GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq"]) / 1e6
 
-                if not (GLOBALS["MJ1_Spectroscopy"] or GLOBALS.get("RR_oscillation", False) or parametric_rr):
+                if not (GLOBALS["MJ1_Spectroscopy"] or GLOBALS.get("RR_oscillation", False) or parametric_rr or (parametric_cooling and GLOBALS["FluoCoolingPulsing"])):
                     NEW_TABLE_LINE("Sisyphus", t + 2*dt, imaging_red_freq, SISYPHUS_QRF_POWER_DBM, GLOBALS["FluoImaging_duration"])
                 elif not GLOBALS["FluoCoolingPulsing"]:
                     NEW_TABLE_LINE("Sisyphus", t + 2*dt, imaging_red_freq, SISYPHUS_QRF_POWER_DBM)
@@ -689,7 +795,7 @@ for i in range(0,GLOBALS['n_loop']):
                 if GLOBALS["rearrangement"] or ((GLOBALS["MJ1_Spectroscopy"] or GLOBALS.get("RR_oscillation", False) or parametric_rr) and not GLOBALS["FluoCoolingPulsing"]):
                     first_sisyphus_off = tt + dt
                     TABLE_MODE_OFF("Sisyphus", first_sisyphus_off)
-                if parametric_rr:
+                if rr_oscillation or parametric_rr:
                     Setpoint_Sisyphus.constant(tt + 2*dt, 0.0)
 
                 tt += 2*dt
@@ -769,7 +875,7 @@ for i in range(0,GLOBALS['n_loop']):
                 Basler_Camera_extra_trigger.go_low(t-fluo_delay+dt)
 
                 # ===== ORCA TIMING DIAGNOSTICS START =====
-                orca_trigger_time = t + 4*ms - orca_trigger_delay - Orca_Labscript_delay+10*ms  ###10 ms delay to avoid scattered light from atoms that are not in the tweezers to be recorded by the camera
+                orca_trigger_time = t + 4*ms - orca_trigger_delay - Orca_Labscript_delay+0*20*ms  ###10 ms delay to avoid scattered light from atoms that are not in the tweezers to be recorded by the camera
 
                 print("\n===== ORCA TIMING =====")
                 print(f"Blue MOT: {sel_mot_blue}")
@@ -824,7 +930,7 @@ for i in range(0,GLOBALS['n_loop']):
                 Basler_Camera_extra_trigger.go_low(t+1*msec-dt)
             camera_readout = 0
 
-        elif sel_camera_fluo=='orca_extra':
+        elif "orca_extra" in sel_camera_fluo:
             Basler_Camera_extra.expose(t+500*usec+5*usec,'Fluo', frametype='tiff')
             t+=Orca_Camera.expose(t-orca_trigger_delay-Orca_Labscript_delay,'TweezFluo', trigger_duration=10, saving=True)+orca_trigger_delay+Orca_Labscript_delay #+5 for sync with fluo
 
@@ -855,7 +961,7 @@ for i in range(0,GLOBALS['n_loop']):
 
             # Start after Image 1.
             post_im1_cooling_start = first_sisyphus_off + 10*dt
-            post_im1_cooling_end = post_im1_cooling_start + post_im1_cooling_duration
+            post_im1_cooling_end = post_im1_cooling_start + (post_im1_cooling_duration if post_im1_cooling_enabled else 0)
 
             if post_im1_cooling_enabled:
                 Setpoint_Sisyphus.constant(post_im1_cooling_start, post_im1_cooling_setpoint)
@@ -871,9 +977,9 @@ for i in range(0,GLOBALS['n_loop']):
             # Reserve the same cooling interval when disabled.
             rearrangement_start = post_im1_cooling_end + 12*dt
 
-            rearrangement_duration = 40*ms
-            if post_im1_cooling_enabled:
-                rearrangement_duration += 20*ms
+            rearrangement_duration =70*ms
+            # if post_im1_cooling_enabled:
+            #     rearrangement_duration += 20*ms
 
             rearrangement_end = rearrangement_start + rearrangement_duration
 
@@ -1082,298 +1188,107 @@ for i in range(0,GLOBALS['n_loop']):
         # -> Image 2
         # ========================================================
 
-        if GLOBALS.get("RR_oscillation", False):
+        if rr_oscillation:
 
-            # ----------------------------------------------------
-            # Validate experimental configuration
-            # ----------------------------------------------------
+            # ====================================================
+            # DOUBLE RELEASE AND RECAPTURE (IM1 -> IM2)
+            # ====================================================
+            tau1 = float(GLOBALS["RR_oscillation_release_1"])
+            tau2 = float(GLOBALS["RR_oscillation_release_2"])
+            hold = float(GLOBALS["RR_oscillation_hold"])
+            precool_duration = float(GLOBALS["SisyphusPreRelease_duration"])
+            extra_hold = float(GLOBALS["holdTime_between_images_1_2"])
 
-            if not (
-                sel_tweezer
-                and sel_fluo_image
-                and sel_imaging_beam == "abs"
-                and not sel_abs_image
-            ):
-                raise ValueError(
-                    "RR oscillation requires tweezer "
-                    "fluorescence imaging."
-                )
+            if not all(math.isfinite(x) and x >= 2*dt for x in (tau1, tau2, hold)):
+                raise ValueError("RR durations must be finite and at least 2*dt.")
+            if not math.isfinite(precool_duration) or (precool_duration != 0 and precool_duration < 15*dt):
+                raise ValueError("SisyphusPreRelease_duration must be zero or at least 15*dt.")
+            if not math.isfinite(extra_hold) or extra_hold < 0:
+                raise ValueError("holdTime_between_images_1_2 must be finite and nonnegative.")
 
-            if (
-                GLOBALS["Parametric_heating"]
-                or GLOBALS["MJ0_Spectroscopy"]
-                or GLOBALS["MJ1_Spectroscopy"]
-                or GLOBALS["release_recapture"]
-                or GLOBALS["rearrangement"]
-                or GLOBALS["third_shot"]
-            ):
-                raise ValueError(
-                    "Disable other experimental modes "
-                    "when using RR_oscillation."
-                )
-
-            # ----------------------------------------------------
-            # Experimental parameters
-            # ----------------------------------------------------
-
-            tau1 = float(
-                GLOBALS["RR_oscillation_release_1"]
-            )
-
-            tau2 = float(
-                GLOBALS["RR_oscillation_release_2"]
-            )
-
-            hold = float(
-                GLOBALS["RR_oscillation_hold"]
-            )
-
-            precool_duration = float(
-                GLOBALS["SisyphusPreRelease_duration"]
-            )
-
-            if not all(
-                math.isfinite(x) and x >= 2*dt
-                for x in (tau1, tau2, hold)
-            ):
-                raise ValueError(
-                    "RR durations must be finite "
-                    "and at least 2*dt."
-                )
-
-            if (
-                not math.isfinite(precool_duration)
-                or precool_duration < 0
-            ):
-                raise ValueError(
-                    "Invalid RR precooling duration."
-                )
+            # Do not silently round the scanned RR durations. Warn if the
+            # requested timing is not representable on the FPGA time grid.
+            for name, duration in (("release_1", tau1), ("hold", hold), ("release_2", tau2)):
+                if not math.isclose(duration, round(duration/dt)*dt, rel_tol=0, abs_tol=1e-6*dt):
+                    print(f"WARNING: RR {name} = {duration/us:.6f} us is off the dt grid ({dt*1e6:.6f} us). Check compiled TTL edges.")
 
             tweez_hold_margin = max(100*usec, 2*dt)
-
-            # Preserve original Image 2 timing reference.
+            rr_relock_time = 1*ms
             second_image_base_t = t
 
-            # Start after Image 1 and blue PID relock.
-            cursor = first_image_sequence_end + 10*dt
+            # Same exposure/readout accounting as the working Parametric_RR.
+            # IM1 has an additional +10 ms camera offset.
+            rr_camera1_exposure_end = orca_trigger_time + orca_trigger_delay + Orca_Labscript_delay + GLOBALS["FluoImaging_duration"] + Orca_extra_exposure
+            rr_camera1_ready = rr_camera1_exposure_end + Orca_Camera_fluo_readout + 2*ms
+            cursor = max(first_image_sequence_end, rr_camera1_exposure_end) + 10*dt
 
-            # ====================================================
-            # 1. SISYPHUS PRECOOLING
-            #
-            # Tweezers ON.
-            # Tweezer PID feedback ACTIVE.
-            # Blue imaging light OFF.
-            # ====================================================
-
+            # Sisyphus is already OFF and the setpoint is zero after IM1.
+            # Only add a new table entry if precooling is requested.
             if precool_duration > 0:
                 precool_start = cursor
+                Setpoint_Sisyphus.constant(precool_start, SISYPHUS_PRECOOL_SETPOINT_V)
+                actual_precool_duration = NEW_TABLE_LINE("Sisyphus", precool_start + 2*dt, (GLOBALS["Red_MOT_Frq_fin"] + 0.5*GLOBALS["SisyphusPrecool_Frq"])/1e6, SISYPHUS_QRF_POWER_DBM, precool_duration)
+                precool_off = precool_start + 2*dt + actual_precool_duration + dt
+                sisyphus_off_and_zero(precool_off)
+                cursor = precool_off + 10*dt  # OFF trigger lasts 5*dt.
 
-                Setpoint_Sisyphus.constant(
-                    precool_start,
-                    SISYPHUS_PRECOOL_SETPOINT_V
-                )
-
-                actual_precool_duration = NEW_TABLE_LINE(
-                    "Sisyphus",
-                    precool_start + 2*dt,
-                    (
-                        GLOBALS["Red_MOT_Frq_fin"]
-                        + 0.5*GLOBALS["SisyphusPrecool_Frq"]
-                    ) / 1e6,
-                    SISYPHUS_QRF_POWER_DBM,
-                    precool_duration
-                )
-
-                precool_end = (
-                    precool_start
-                    + 2*dt
-                    + actual_precool_duration
-                )
-
-                cursor = precool_end + dt
-                TABLE_MODE_OFF("Sisyphus", cursor)
-                cursor += 2*dt
-
-            # If precooling is disabled, Sisyphus is
-            # already OFF from the end of Image 1.
-
-            # ====================================================
-            # 2. FREEZE TWEEZER PID
-            # ====================================================
-
+            # Freeze the tweezer PID for BOTH releases and the evolution.
             pid_hold_start = cursor
+            PID_Tweez_HOLD_TTL(pid_hold_start, True)
 
-            PID_Tweez_HOLD_TTL(cursor, True)
-
-            # Allow sample-and-hold to engage.
-            cursor += tweez_hold_margin
-
-            # ====================================================
-            # 3. FIRST RELEASE
-            # ====================================================
-
-            off1 = cursor
+            off1 = pid_hold_start + tweez_hold_margin
+            # Precooling was on reference A. Switch to B in the dark with
+            # the tweezer PID held, then allow the SLM to settle before RR.
+            if rr_oscillation_slm:
+                off1 = slm_update(off1, "candidate B before RR")
+            on1 = off1 + tau1
+            off2 = on1 + hold
+            on2 = off2 + tau2
 
             Tweezers_AOM_TTL(off1, False)
-
-            cursor += tau1
-
-            # ====================================================
-            # 4. FIRST RECAPTURE
-            # ====================================================
-
-            on1 = cursor
-
             Tweezers_AOM_TTL(on1, True)
-
-            # PID remains in HOLD.
-            # Sisyphus remains OFF.
-            #
-            # Atoms evolve inside the trapping potential.
-            # This is the scanned duration.
-
-            cursor += hold
-
-            # ====================================================
-            # 5. SECOND RELEASE
-            # ====================================================
-
-            off2 = cursor
-
             Tweezers_AOM_TTL(off2, False)
-
-            cursor += tau2
-
-            # ====================================================
-            # 6. SECOND RECAPTURE
-            # ====================================================
-
-            on2 = cursor
-
             Tweezers_AOM_TTL(on2, True)
 
-            # Allow optical power to recover before
-            # reactivating PID feedback.
-
-            cursor += tweez_hold_margin
-
-            # ====================================================
-            # 7. RESTORE TWEEZER PID FEEDBACK
-            # ====================================================
-
-            feedback_resume = cursor
-
+            feedback_resume = on2 + tweez_hold_margin
+            # Restore A only after the second recapture, still in HOLD.
+            if rr_oscillation_slm:
+                feedback_resume = slm_update(feedback_resume, "reference A after RR")
             PID_Tweez_HOLD_TTL(feedback_resume, False)
+            rr_oscillation_end = feedback_resume + 2*dt
+            rr_ready = feedback_resume + rr_relock_time
+            t = max(t, rr_ready)
 
-            cursor += 2*dt
+            # Schedule IM2 from absolute times, not just the old rewind.
+            preparation_lead = max(shutter_time_open + aom_dark_before_shutter + pid_hold_before_aom_off, orca_trigger_delay + Orca_Labscript_delay - 4*ms)
+            rr_earliest_image2 = max(rr_ready + preparation_lead + 10*dt, rr_camera1_ready + orca_trigger_delay + Orca_Labscript_delay - 4*ms + 10*dt)
 
-            rr_oscillation_end = cursor
+            # Retain the previous nominal IM2 timing as a lower bound to
+            # avoid shortening the existing dark interval unnecessarily.
+            rr_nominal_image2 = second_image_base_t - Orca_Camera_fluo_readout - GLOBALS["FluoImaging_duration"] - orca_trigger_delay - Orca_Labscript_delay + 100*ms
+            tt = max(rr_nominal_image2, rr_earliest_image2) + extra_hold
 
-            t = max(t, rr_oscillation_end)
-
-            # ====================================================
-            # 8. SCHEDULE IMAGE 2
-            # ====================================================
-
-            preparation_lead = max(
-                shutter_time_open
-                + aom_dark_before_shutter
-                + pid_hold_before_aom_off,
-
-                orca_trigger_delay
-                + Orca_Labscript_delay
-                - 4*ms,
-            )
-
-            # Preserve original Image 2 timing.
-
-            tt = (
-                second_image_base_t
-                - Orca_Camera_fluo_readout
-                - GLOBALS["FluoImaging_duration"]
-                - orca_trigger_delay
-                - Orca_Labscript_delay
-                + 100*ms
-            )
-
-            tt += GLOBALS["holdTime_between_images_1_2"]
-
-            # Image 2 preparation must not begin before
-            # the entire double-release sequence is finished.
-
-            tt = max(
-                tt,
-                rr_oscillation_end
-                + preparation_lead
-                + 2*dt
-            )
-
-            # ====================================================
-            # 9. RESTORE NORMAL SISYPHUS IMAGING COOLING
-            # ====================================================
-
-            Setpoint_Sisyphus.constant(
-                tt,
-                SISYPHUS_IMG_SETPOINT_V
-            )
-
+            # Restore red cooling exactly as in Parametric_RR.
+            # In pulsed mode the imaging loop supplies the QRF table entries.
+            Setpoint_Sisyphus.constant(tt - 10*dt, SISYPHUS_IMG_SETPOINT_V)
             if not GLOBALS["FluoCoolingPulsing"]:
-
-                NEW_TABLE_LINE(
-                    "Sisyphus",
-                    tt + 2*dt,
-                    (
-                        GLOBALS["Red_MOT_Frq_fin"]
-                        + 0.5*GLOBALS["SisyphusImg_Frq"]
-                    ) / 1e6,
-                    SISYPHUS_QRF_POWER_DBM
-                )
-
-            # ====================================================
-            # 10. TIMING DIAGNOSTICS
-            # ====================================================
+                NEW_TABLE_LINE("Sisyphus", tt - 8*dt, imaging_red_freq, SISYPHUS_QRF_POWER_DBM)
 
             print("\n===== RR OSCILLATION TIMING =====")
-
-            print(
-                f"Precooling requested: "
-                f"{precool_duration/ms:.3f} ms"
-            )
-
-            print(f"Release 1: {tau1/usec:.3f} us")
-            print(f"Trapped evolution: {hold/usec:.3f} us")
-            print(f"Release 2: {tau2/usec:.3f} us")
-
-            print(
-                f"PID HOLD duration: "
-                f"{(feedback_resume-pid_hold_start)/usec:.3f} us"
-            )
-
-            print(
-                f"First tweezer OFF: "
-                f"{off1/ms:.6f} ms"
-            )
-
-            print(
-                f"First tweezer ON: "
-                f"{on1/ms:.6f} ms"
-            )
-
-            print(
-                f"Second tweezer OFF: "
-                f"{off2/ms:.6f} ms"
-            )
-
-            print(
-                f"Second tweezer ON: "
-                f"{on2/ms:.6f} ms"
-            )
-
-            print(
-                f"Image 2 start: "
-                f"{tt/ms:.6f} ms"
-            )
-
+            print(f"IM1 exposure end: {rr_camera1_exposure_end/ms:.6f} ms")
+            print(f"IM1 camera ready (estimate): {rr_camera1_ready/ms:.6f} ms")
+            print(f"Precooling requested: {precool_duration/ms:.3f} ms")
+            print(f"Release 1: {tau1/us:.3f} us")
+            print(f"Trapped evolution: {hold/us:.3f} us")
+            print(f"Release 2: {tau2/us:.3f} us")
+            print(f"First tweezer OFF: {off1/ms:.6f} ms")
+            print(f"First tweezer ON: {on1/ms:.6f} ms")
+            print(f"Second tweezer OFF: {off2/ms:.6f} ms")
+            print(f"Second tweezer ON: {on2/ms:.6f} ms")
+            print(f"PID HOLD duration: {(feedback_resume-pid_hold_start)/us:.3f} us")
+            print(f"Tweezer PID feedback resumes: {feedback_resume/ms:.6f} ms")
+            print(f"Image 2 start: {tt/ms:.6f} ms")
+            print(f"Recapture to IM2: {(tt-on2)/ms:.6f} ms")
             print("=================================\n")
 
         elif GLOBALS["Parametric_heating"]:
@@ -1447,27 +1362,27 @@ for i in range(0,GLOBALS['n_loop']):
                     0.01101117,  #  70
                     0.01159890,  #  75
                     0.01209205,  #  80
-                    0.01279013,  #  85
-                    0.01357532,  #  90
-                    0.01434250,  #  95
-                    0.01508343,  # 100
-                    0.01590834,  # 105
-                    0.01701179,  # 110
-                   0.01785973,  # 115
-                    0.01894524,  # 120
-                    0.02000246,  # 125
-                    0.02109438,  # 130
-                    0.02219474,  # 135
-                    0.02354146,  # 140
-                    0.02482657,  # 145
-                    0.02621199,  # 150
-                    0.02754229,  # 155
-                    0.02914070,  # 160
-                    0.03097419,  # 165
-                    0.03269640,  # 170
-                    0.03479365,  # 175
-                    0.03741106,  # 180
-                    0.03889332,  # 185
+                    2*0.01279013,  #  85
+                    2*0.01357532,  #  90
+                    2*0.01434250,  #  95
+                    2*0.01508343,  # 100
+                    2*0.01590834,  # 105
+                    2*0.01701179,  # 110
+                   2*0.01785973,  # 115
+                    2*0.01894524,  # 120
+                    2*0.02000246,  # 125
+                    2*0.02109438,  # 130
+                    2*0.02219474,  # 135
+                    2*0.02354146,  # 140
+                    2*0.02482657,  # 145
+                    2*0.02621199,  # 150
+                    2*0.02754229,  # 155
+                    2*0.02914070,  # 160
+                    2*0.03097419,  # 165
+                    2*0.03269640,  # 170
+                    2*0.03479365,  # 175
+                    2*0.03741106,  # 180
+                    2*0.03889332,  # 185
                    0.04085545,  # 190
                     0.04346353,  # 195
                     0.04518559,  # 200
@@ -1532,7 +1447,26 @@ for i in range(0,GLOBALS['n_loop']):
 
             # Start after image 1 and its preparation finish.
             cursor = first_image_sequence_end + 10*dt
-            if parametric_rr:
+            if parametric_cooling:
+                if heating_duration < 50*us + 2*dt:
+                    raise ValueError("Parametric_Mod_Duration must exceed the 50 us AWG trigger by at least 2*dt.")
+
+                # Account for the actual IM1 trigger, including its camera offset.
+                camera1_exposure_end = orca_trigger_time + orca_trigger_delay + Orca_Labscript_delay + GLOBALS["FluoImaging_duration"] + Orca_extra_exposure
+                camera1_ready = camera1_exposure_end + Orca_Camera_fluo_readout + 2*ms
+                cursor = max(first_image_sequence_end, camera1_exposure_end) + 10*dt
+                cursor = math.ceil(cursor/dt - 1e-6)*dt
+
+                # The QRF uses edge-triggered table entries: the selected RF
+                # settings persist after the trigger falls, until the next entry.
+                # Start the same precool as usual, but do NOT switch it off yet.
+                precool_start = cursor
+                Setpoint_Sisyphus.constant(precool_start, SISYPHUS_PRECOOL_SETPOINT_V)
+                actual_precool_duration = NEW_TABLE_LINE("Sisyphus", precool_start + 2*dt, (GLOBALS["Red_MOT_Frq_fin"] + 0.5*GLOBALS["SisyphusPrecool_Frq"])/1e6, SISYPHUS_QRF_POWER_DBM, max(ph_cooling_precool, 15*dt))
+                cursor = precool_start + 2*dt + actual_precool_duration + 11*dt
+                print(f"PH precool requested: {ph_cooling_precool/ms:.3f} ms; cooling during PH: True")
+                print(f"PH cooling ON (QRF): {(precool_start+2*dt)/ms:.6f} ms")
+            elif parametric_rr:
                 if heating_duration < 50*us + 2*dt:
                     raise ValueError("Parametric_Mod_Duration must exceed the 50 us AWG trigger by at least 2*dt.")
 
@@ -1551,9 +1485,38 @@ for i in range(0,GLOBALS['n_loop']):
                     sisyphus_off_and_zero(precool_off)
                     cursor = precool_off + 10*dt  # OFF trigger lasts 5*dt.
             else:
-                # Original parametric heating behavior.
-                TABLE_MODE_OFF("Sisyphus", cursor)
-                cursor += 10*dt
+             # Optional precooling before conventional PH.
+                precool_duration = float(GLOBALS.get("SisyphusPreRelease_duration", 0.0))
+
+                if not math.isfinite(precool_duration) or (precool_duration != 0 and precool_duration < 15*dt):
+                    raise ValueError("SisyphusPreRelease_duration must be zero or at least 15*dt.")
+
+                if precool_duration > 0:
+                    if co and "orca" in sel_camera_fluo and "orca_extra" not in sel_camera_fluo:
+                        camera1_exposure_end = orca_trigger_time + orca_trigger_delay + Orca_Labscript_delay + GLOBALS["FluoImaging_duration"] + Orca_extra_exposure
+                        cursor = max(cursor, camera1_exposure_end + 10*dt)
+
+                    precool_start = cursor
+
+                    Setpoint_Sisyphus.constant(precool_start, SISYPHUS_PRECOOL_SETPOINT_V)
+
+                    actual_precool_duration = NEW_TABLE_LINE(
+                        "Sisyphus",
+                        precool_start + 2*dt,
+                        (GLOBALS["Red_MOT_Frq_fin"] + 0.5*GLOBALS["SisyphusPrecool_Frq"]) / 1e6,
+                        SISYPHUS_QRF_POWER_DBM,
+                        precool_duration
+                    )
+
+                    precool_off = precool_start + 2*dt + actual_precool_duration + dt
+                    sisyphus_off_and_zero(precool_off)
+                    cursor = precool_off + 10*dt
+
+                    print(f"PH precooling: {actual_precool_duration/ms:.3f} ms")
+
+                else:
+                    TABLE_MODE_OFF("Sisyphus", cursor)
+                    cursor += 10*dt
 
             # Freeze the settled PID output before modulation.
             # QRF and AWG DC bias remain on.
@@ -1562,14 +1525,9 @@ for i in range(0,GLOBALS['n_loop']):
             # Allow HOLD to engage before starting modulation.
             cursor += 100*us
 
-            # Keep the original SLM switching for conventional heating.
-            # For Parametric_RR, keep the pattern fixed unless explicitly requested.
-            if not parametric_rr or parametric_rr_slm:
-                for _ in range(1):
-                    SLM_trigger.go_high(cursor)
-                    cursor += 100*us
-                    SLM_trigger.go_low(cursor)
-                    cursor += 10*ms
+            # Same two-trigger protocol as RR; conventional PH defaults ON.
+            if ph_slm:
+                cursor = slm_update(cursor, "candidate B before PH")
 
             actual_heating_duration = vva_segment(
                 cursor,
@@ -1584,7 +1542,7 @@ for i in range(0,GLOBALS['n_loop']):
             awg_trigger.go_low(cursor + 50 * us)
 
             heating_end = cursor + actual_heating_duration * sec
-            if parametric_rr and (not math.isfinite(actual_heating_duration) or actual_heating_duration*sec < 50*us + dt):
+            if (parametric_rr or parametric_cooling) and (not math.isfinite(actual_heating_duration) or actual_heating_duration*sec < 50*us + dt):
                 raise ValueError("Actual AWG heating duration is too short for the trigger.")
 
             # Automatically return to the SAME DC bias.
@@ -1596,10 +1554,22 @@ for i in range(0,GLOBALS['n_loop']):
                 offset=carrier,
             )
 
+            # Keep Sisyphus on for the full actual AWG waveform, then turn it
+            # OFF before release/recapture or the return to reference SLM A.
+            post_heating_start = heating_end
+            if parametric_cooling:
+                ph_cooling_off = math.ceil(heating_end/dt - 1e-6)*dt
+                sisyphus_off_and_zero(ph_cooling_off)
+                post_heating_start = ph_cooling_off
+                print(f"PH modulation start: {cursor/ms:.6f} ms")
+                print(f"PH modulation end: {heating_end/ms:.6f} ms")
+                print(f"PH cooling OFF (QRF): {ph_cooling_off/ms:.6f} ms")
+                print(f"PH cooling interval (QRF): {(ph_cooling_off-precool_start-2*dt)/ms:.6f} ms")
+
             # Keep the tweezer PID in HOLD throughout modulation and release.
             if parametric_rr:
                 tweez_hold_margin = max(100*us, 2*dt)
-                release_start = heating_end + tweez_hold_margin
+                release_start = post_heating_start + tweez_hold_margin
                 recapture_time = release_start + parametric_rr_release
                 if parametric_rr_release > 0:
                     Tweezers_AOM_TTL(release_start, False)
@@ -1608,16 +1578,12 @@ for i in range(0,GLOBALS['n_loop']):
                 # Restore optical power before enabling feedback or changing the SLM.
                 restore_time = recapture_time + tweez_hold_margin
                 feedback_resume = restore_time
-                if parametric_rr_slm:
-                    SLM_trigger.go_high(restore_time)
-                    SLM_trigger.go_low(restore_time + 100*us)
-                    feedback_resume = restore_time + 100*us + 10*ms
             else:
-                # Original SLM restore sequence for conventional heating.
-                restore_time = heating_end + 100*us
-                SLM_trigger.go_high(restore_time)
-                SLM_trigger.go_low(restore_time + 100*us)
-                feedback_resume = restore_time + 100*us + 10*ms
+                restore_time = post_heating_start + 100*us
+                feedback_resume = restore_time
+
+            if ph_slm:
+                feedback_resume = slm_update(restore_time, "reference A after PH/RR")
 
             PID_Tweez_HOLD_TTL(feedback_resume, False)
 
@@ -1638,11 +1604,15 @@ for i in range(0,GLOBALS['n_loop']):
             )
 
             tt = ready + preparation_lead + 10*dt
-            if parametric_rr:
+            if parametric_rr or parametric_cooling:
                 # IM2 trigger must not precede the end of IM1 readout.
                 # The shared IM2 code triggers at tt + 4 ms - both delays.
                 tt = max(tt, camera1_ready + orca_trigger_delay + Orca_Labscript_delay - 4*ms + 10*dt)
+            if parametric_rr:
                 tt += parametric_rr_extra_hold
+            if parametric_cooling:
+                tt = math.ceil(tt/dt - 1e-6)*dt
+            if parametric_rr:
 
                 print("\n===== PARAMETRIC RR TIMING =====")
                 print(f"IM1 exposure end: {camera1_exposure_end/ms:.6f} ms")
@@ -1661,7 +1631,7 @@ for i in range(0,GLOBALS['n_loop']):
 
             # Restore red light for image 2; pulsed mode restores it inside the imaging loop.
             Setpoint_Sisyphus.constant(tt - 10*dt, SISYPHUS_IMG_SETPOINT_V)
-            if not parametric_rr or not GLOBALS["FluoCoolingPulsing"]:
+            if not (parametric_rr or parametric_cooling) or not GLOBALS["FluoCoolingPulsing"]:
                 NEW_TABLE_LINE("Sisyphus", tt - 10*dt + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq"] ) / 1e6, SISYPHUS_QRF_POWER_DBM)
 
         elif GLOBALS["rearrangement"]:
@@ -1676,11 +1646,9 @@ for i in range(0,GLOBALS['n_loop']):
                 - 4*ms,
             )
 
-            tt = (
-                rearrangement_end
-                + preparation_lead
-                + 2*dt
-            )
+            post_rearr_cooling_duration = GLOBALS["RearrangementCooling_duration"] if GLOBALS["rearrangementcooling"] else 0
+
+            tt = rearrangement_end + max(preparation_lead, post_rearr_cooling_duration + 4*dt) + 2*dt
 
             # Only add this if you deliberately want extra holding time.
             # tt += GLOBALS['holdTime_between_images_1_2']
@@ -1780,19 +1748,19 @@ for i in range(0,GLOBALS['n_loop']):
                 f"{(second_imaging_start-rearrangement_end)/ms:.3f} ms"
             )
         if GLOBALS["rearrangement"]:
-            
-            second_sisyphus_start = max(
-                rearrangement_end + 2*dt,
-                second_imaging_start - 20*ms
-            )
+    
+            # Dedicated cooling after rearrangement.
+            if GLOBALS["rearrangementcooling"]:
 
-            if second_sisyphus_start >= second_imaging_start:
-                raise ValueError(
-                    "No time available for post-rearrangement cooling."
-                )
+                cooling_start = second_imaging_start - post_rearr_cooling_duration - 2*dt
 
-            Setpoint_Sisyphus.constant(second_sisyphus_start, SISYPHUS_IMG_2_SETPOINT_V)
-            NEW_TABLE_LINE("Sisyphus", second_sisyphus_start + 2*dt, ( GLOBALS["Red_MOT_Frq_fin"] + 0.5 * GLOBALS["SisyphusImg_Frq_2"] ) / 1e6, SISYPHUS_QRF_POWER_DBM)
+                Setpoint_Sisyphus.constant(cooling_start, SISYPHUS_REARR_COOL_SETPOINT_V)
+
+                NEW_TABLE_LINE("Sisyphus", cooling_start + 2*dt, (GLOBALS["Red_MOT_Frq_fin"] + 0.5*GLOBALS["RearrangementCooling_Frq"])/1e6, SISYPHUS_QRF_POWER_DBM)
+
+            # Switch to independent IM2 imaging cooling parameters.
+            Setpoint_Sisyphus.constant(second_imaging_start - 2*dt, SISYPHUS_IMG_2_SETPOINT_V)
+            NEW_TABLE_LINE("Sisyphus", second_imaging_start, (GLOBALS["Red_MOT_Frq_fin"] + 0.5*GLOBALS["SisyphusImg_Frq_2"])/1e6, SISYPHUS_QRF_POWER_DBM)
         # Hold the settled output before turning off the AOM.
         PID_blue_HOLD_TTL(
             second_imaging_start
@@ -1816,7 +1784,7 @@ for i in range(0,GLOBALS['n_loop']):
         )
 
 
-        while tt-t0 < GLOBALS['FluoImaging_duration']:
+        while tt-t0 < GLOBALS['FluoImaging_duration'] - (dt/2 if rr_oscillation else 0):
             if GLOBALS['FluoCoolingPulsing']:  #alternating cooling during fluorescence
                 NEW_TABLE_LINE('Sisyphus', tt+dt, (GLOBALS['Red_MOT_Frq_fin']+0.5*(GLOBALS['SisyphusImg_Frq_2'] if GLOBALS['rearrangement'] else GLOBALS['SisyphusImg_Frq']))/1e6, SISYPHUS_QRF_POWER_DBM)
                 tt+=delta_cooling
@@ -1836,11 +1804,22 @@ for i in range(0,GLOBALS['n_loop']):
 
             tt += delta_imaging
 
-        if GLOBALS.get("vacuum_dark_lifetime", False) and not GLOBALS["FluoCoolingPulsing"]:
-            sisyphus_off_and_zero(tt + 10*dt)
+        if rearrangement_cooling_scan:
+            rearr_scan_im2_off = tt + dt
+            TABLE_MODE_OFF("Sisyphus", rearr_scan_im2_off)
+            Setpoint_Sisyphus.constant(tt + 3*dt, 0.0)
+        elif dark_lifetime:
+            # Keep red cooling on until the optional precool and dark interval.
+            # In pulsed imaging, the last cooling pulse has already ended.
+            # Restore continuous imaging cooling during camera/PID preparation.
+            if GLOBALS["FluoCoolingPulsing"]:
+                dark_img_setpoint = SISYPHUS_IMG_2_SETPOINT_V if GLOBALS["rearrangement"] else SISYPHUS_IMG_SETPOINT_V
+                dark_img_freq = GLOBALS["SisyphusImg_Frq_2"] if GLOBALS["rearrangement"] else GLOBALS["SisyphusImg_Frq"]
+                Setpoint_Sisyphus.constant(tt + 8*dt, dark_img_setpoint)
+                NEW_TABLE_LINE("Sisyphus", tt + 10*dt, (GLOBALS["Red_MOT_Frq_fin"] + 0.5*dark_img_freq)/1e6, SISYPHUS_QRF_POWER_DBM)
         elif (GLOBALS["MJ1_Spectroscopy"] or GLOBALS.get("RR_oscillation", False) or parametric_rr) and not GLOBALS["FluoCoolingPulsing"]:
             TABLE_MODE_OFF("Sisyphus", tt + dt)
-        if parametric_rr:
+        if rr_oscillation or parametric_rr:
             Setpoint_Sisyphus.constant(tt + 10*dt, 0.0)
         t = max(t, tt)
         # ---------------------------------------------------------
@@ -1874,9 +1853,24 @@ for i in range(0,GLOBALS['n_loop']):
         tt = pid_relock_start + pid_relock_duration
         tt += 2*dt
 
-        if GLOBALS.get("RR_oscillation", False) or parametric_rr:
+        if rearrangement_cooling_scan:
+            # IM2 is the reference image of the final geometry.
+            # Do not change its cooling while the blue light or camera is active.
+            rearr_scan_im2_relock_end = tt
+            rearr_scan_camera2_exposure_end = second_imaging_start + 4*ms + GLOBALS["FluoImaging_duration"] + Orca_extra_exposure
+            rearr_scan_camera2_ready = rearr_scan_camera2_exposure_end + Orca_Camera_fluo_readout + 2*ms
+        if dark_lifetime:
+            dark_im2_relock_end = tt
+            dark_camera2_exposure_end = second_imaging_start + 4*ms + GLOBALS["FluoImaging_duration"] + Orca_extra_exposure
+            dark_camera2_ready = dark_camera2_exposure_end + Orca_Camera_fluo_readout + 2*ms
+        if rr_oscillation or parametric_rr or parametric_cooling:
             t = max(t, tt)
-        if parametric_rr:
+        if rr_oscillation:
+            rr_trigger2 = t0 + 4*ms - orca_trigger_delay - Orca_Labscript_delay
+            rr_camera2_exposure_end = rr_trigger2 + orca_trigger_delay + Orca_Labscript_delay + GLOBALS["FluoImaging_duration"] + Orca_extra_exposure
+            rr_camera2_ready = rr_camera2_exposure_end + Orca_Camera_fluo_readout + 2*ms
+            t = max(t, rr_camera2_exposure_end)
+        if parametric_rr or parametric_cooling:
             parametric_rr_trigger2 = t0 + 4*ms - orca_trigger_delay - Orca_Labscript_delay
             camera2_exposure_end = parametric_rr_trigger2 + orca_trigger_delay + Orca_Labscript_delay + GLOBALS["FluoImaging_duration"] + Orca_extra_exposure
             camera2_ready = camera2_exposure_end + Orca_Camera_fluo_readout + 2*ms
@@ -2072,7 +2066,77 @@ for i in range(0,GLOBALS['n_loop']):
                 tt,
                 sequence_end + preparation_lead + 2*dt,
             )
-        if GLOBALS.get("vacuum_lifetime", False) or GLOBALS.get("vacuum_dark_lifetime", False):
+        if rearrangement_cooling_scan:
+            # Start the independent cooling pulse after IM2 exposure and relock.
+            preparation_lead = max(shutter_time_open + aom_dark_before_shutter + pid_hold_before_aom_off, orca_trigger_delay + Orca_Labscript_delay - 4*ms)
+            rearr_scan_start = max(rearr_scan_im2_relock_end, rearr_scan_camera2_exposure_end, rearr_scan_im2_off) + 10*dt
+            rearr_scan_start = math.ceil(rearr_scan_start/dt - 1e-6)*dt
+            rearr_scan_end = rearr_scan_start + rearr_scan_duration
+
+            Setpoint_Sisyphus.constant(rearr_scan_start - 2*dt, SISYPHUS_REARR_COOL_SETPOINT_V)
+            NEW_TABLE_LINE("Sisyphus", rearr_scan_start, (GLOBALS["Red_MOT_Frq_fin"] + 0.5*rearr_scan_freq)/1e6, SISYPHUS_QRF_POWER_DBM)
+            sisyphus_off_and_zero(rearr_scan_end)
+
+            # Keep the original nominal IM3 timing and camera readiness margins.
+            # Complete the scan before IM3 shutter/PID preparation begins.
+            tt = max(tt, rearr_scan_end + preparation_lead + 10*dt, rearr_scan_camera2_ready + orca_trigger_delay + Orca_Labscript_delay - 4*ms + 10*dt)
+            tt = math.ceil(tt/dt - 1e-6)*dt
+
+            # Restore the same final-array imaging cooling as IM2, only at IM3.
+            Setpoint_Sisyphus.constant(tt - 2*dt, SISYPHUS_IMG_2_SETPOINT_V)
+            NEW_TABLE_LINE("Sisyphus", tt, (GLOBALS["Red_MOT_Frq_fin"] + 0.5*GLOBALS["SisyphusImg_Frq_2"])/1e6, SISYPHUS_QRF_POWER_DBM)
+
+            rearr_scan_camera3_ready = tt + 4*ms + GLOBALS["FluoImaging_duration"] + Orca_extra_exposure + Orca_Camera_fluo_readout + 2*ms
+            print("\n===== REARRANGEMENT COOLING SCAN (IM2 -> IM3) =====")
+            print(f"IM2 camera exposure end: {rearr_scan_camera2_exposure_end/ms:.3f} ms")
+            print(f"IM2 blue PID relock end: {rearr_scan_im2_relock_end/ms:.3f} ms")
+            print(f"Scan pulse start: {rearr_scan_start/ms:.3f} ms")
+            print(f"IM2 cooling OFF: {rearr_scan_im2_off/ms:.6f} ms")
+            print(f"Scan pulse end / cooling OFF: {rearr_scan_end/ms:.6f} ms")
+            print(f"IM3 cooling start: {tt/ms:.6f} ms")
+            print(f"Scan duration: {(rearr_scan_end-rearr_scan_start)/ms:.6f} ms")
+            print(f"Scan frequency: {rearr_scan_freq/1e6:.6f} MHz")
+            print(f"Scan PID setpoint: {rearr_scan_setpoint:.6f} V")
+            print(f"IM3 ORCA trigger: {(tt + 4*ms - orca_trigger_delay - Orca_Labscript_delay)/ms:.3f} ms")
+            print(f"IM2 camera ready (estimate): {rearr_scan_camera2_ready/ms:.3f} ms")
+            print("==================================================\n")
+        if dark_lifetime:
+            # Schedule the precool and dark interval backwards from IM3.
+            # Camera readout and blue PID/shutter preparation must not add
+            # an uncontrolled offset to the scanned dark lifetime.
+            preparation_lead = max(shutter_time_open + aom_dark_before_shutter + pid_hold_before_aom_off, orca_trigger_delay + Orca_Labscript_delay - 4*ms)
+            dark_restart_offset = dt if GLOBALS["FluoCoolingPulsing"] else 2*dt
+            earliest_precool_start = max(dark_im2_relock_end, dark_camera2_exposure_end) + 10*dt
+            precool_overhead = 3*dt if dark_precool_duration > 0 else 0
+            earliest_dark_start = earliest_precool_start + dark_precool_duration + precool_overhead
+
+            tt = max(tt, dark_im2_relock_end + preparation_lead + 10*dt, dark_camera2_ready + orca_trigger_delay + Orca_Labscript_delay - 4*ms + 10*dt, earliest_dark_start + dark_hold - dark_restart_offset)
+            # Round UP to the FPGA grid so the readiness margins are preserved.
+            tt = math.ceil(tt/dt - 1e-6)*dt
+            dark_end = tt + dark_restart_offset
+            dark_start = dark_end - dark_hold
+
+            if dark_precool_duration > 0:
+                dark_precool_start = dark_start - dark_precool_duration - 3*dt
+                Setpoint_Sisyphus.constant(dark_precool_start, SISYPHUS_PRECOOL_SETPOINT_V)
+                actual_dark_precool_duration = NEW_TABLE_LINE("Sisyphus", dark_precool_start + 2*dt, (GLOBALS["Red_MOT_Frq_fin"] + 0.5*GLOBALS["SisyphusPrecool_Frq"])/1e6, SISYPHUS_QRF_POWER_DBM, dark_precool_duration)
+                if not math.isclose(actual_dark_precool_duration, dark_precool_duration, rel_tol=0, abs_tol=1e-6*dt):
+                    raise ValueError("Actual dark precool duration differs from the requested duration.")
+
+            sisyphus_off_and_zero(dark_start)
+
+            print("\n===== DARK LIFETIME TIMING =====")
+            print(f"Precool duration: {dark_precool_duration/ms:.6f} ms")
+            if dark_precool_duration > 0:
+                print(f"Precool start (QRF): {(dark_precool_start + 2*dt)/ms:.6f} ms")
+            print(f"Dark start (QRF OFF): {dark_start/ms:.6f} ms")
+            print(f"Dark end (QRF ON): {dark_end/ms:.6f} ms")
+            print(f"Requested dark hold: {dark_hold_requested/ms:.6f} ms")
+            print(f"Programmed dark hold: {(dark_end-dark_start)/ms:.6f} ms")
+            print(f"IM2 camera ready (estimate): {dark_camera2_ready/ms:.6f} ms")
+            print(f"IM3 start: {tt/ms:.6f} ms")
+            print("===============================\n")
+        elif GLOBALS.get("vacuum_lifetime", False):
             tt += GLOBALS['holdTime_between_images_2_3']
         t0 = tt
 
@@ -2105,11 +2169,13 @@ for i in range(0,GLOBALS['n_loop']):
         third_imaging_start = tt
 
         # Restore Sisyphus cooling after release and recapture
-        if GLOBALS["release_recapture"] or GLOBALS.get("vacuum_dark_lifetime", False):
+        if GLOBALS["release_recapture"] or dark_lifetime:
 
+            third_img_setpoint = SISYPHUS_IMG_2_SETPOINT_V if dark_lifetime and GLOBALS["rearrangement"] else SISYPHUS_IMG_SETPOINT_V
+            third_img_freq = GLOBALS["SisyphusImg_Frq_2"] if dark_lifetime and GLOBALS["rearrangement"] else GLOBALS["SisyphusImg_Frq"]
             Setpoint_Sisyphus.constant(
                 third_imaging_start,
-                SISYPHUS_IMG_SETPOINT_V
+                third_img_setpoint
             )
 
             if not GLOBALS["FluoCoolingPulsing"]:
@@ -2118,7 +2184,7 @@ for i in range(0,GLOBALS['n_loop']):
                     "Sisyphus",
                     third_imaging_start + 2*dt,
                     (GLOBALS["Red_MOT_Frq_fin"]
-                     + 0.5*GLOBALS["SisyphusImg_Frq"]) / 1e6,
+                     + 0.5*third_img_freq) / 1e6,
                     SISYPHUS_QRF_POWER_DBM
                 )
         # Hold the settled output before turning off the AOM.
@@ -2281,10 +2347,14 @@ t += dt
 sisyphus_off_and_zero(t)
 
 # stop(t+GLOBALS['stop_buffering_time'])
-shot_end = t + GLOBALS['stop_buffering_time'] + 1*sec
-if parametric_rr:
+shot_end = t + GLOBALS['stop_buffering_time'] #+ 1*sec
+if rearrangement_cooling_scan:
+    shot_end = max(shot_end, rearr_scan_camera3_ready + 10*dt)
+if rr_oscillation:
+    shot_end = max(shot_end, rr_camera2_ready + 10*dt)
+if parametric_rr or parametric_cooling:
     shot_end = max(shot_end, camera2_ready + 10*dt)
-    print("\n===== PARAMETRIC RR CAMERA TIMING =====")
+    print("\n===== PARAMETRIC CAMERA TIMING =====" if parametric_cooling else "\n===== PARAMETRIC RR CAMERA TIMING =====")
     print(f"ORCA trigger 1: {orca_trigger_time/ms:.6f} ms")
     print(f"ORCA trigger 2: {parametric_rr_trigger2/ms:.6f} ms")
     print(f"Trigger separation: {(parametric_rr_trigger2-orca_trigger_time)/ms:.6f} ms")
@@ -2298,14 +2368,23 @@ for channel in (RedMOT_gate, CompCoilsI_Z):
     for timestamp, value in sorted(channel.instructions.items()):
         if abs(timestamp - 576526*us) <= 20*us:
             print(f"{timestamp/us:.3f} us: {value}")
-if GLOBALS.get("RR_oscillation", False) and co:
-    second_trigger = t0 + 4*ms - orca_trigger_delay - Orca_Labscript_delay
-
+if rr_oscillation:
     print("\n===== RR CAMERA TIMING =====")
     print(f"ORCA trigger 1: {orca_trigger_time/ms:.3f} ms")
     print(f"RR sequence end: {rr_oscillation_end/ms:.3f} ms")
-    print(f"ORCA trigger 2: {second_trigger/ms:.3f} ms")
-    print(f"Trigger separation: {(second_trigger-orca_trigger_time)/ms:.3f} ms")
+    print(f"ORCA trigger 2: {rr_trigger2/ms:.3f} ms")
+    print(f"Trigger separation: {(rr_trigger2-orca_trigger_time)/ms:.3f} ms")
+    print(f"IM1 camera ready (estimate): {rr_camera1_ready/ms:.3f} ms")
+    print(f"IM2 trigger margin: {(rr_trigger2-rr_camera1_ready)/ms:.3f} ms")
+    print(f"IM2 camera ready (estimate): {rr_camera2_ready/ms:.3f} ms")
     print(f"Shot end: {shot_end/ms:.3f} ms")
-    print(f"Trigger 2 to shot end: {(shot_end-second_trigger)/ms:.3f} ms")
+    print(f"IM2 readout to shot end: {(shot_end-rr_camera2_ready)/ms:.3f} ms")
+    print("============================\n")
+# Catch an incomplete pair at compile time. This does not verify physical
+# trigger delivery or SDK readiness; check those on the scope.
+if slm_switching:
+    expected_slm_triggers = 2*int(GLOBALS["n_loop"])
+    if len(slm_update_times) != expected_slm_triggers:
+        raise RuntimeError(f"Expected {expected_slm_triggers} SLM triggers, scheduled {len(slm_update_times)}.")
+    print(f"SLM: {len(slm_update_times)} rising edges scheduled; reference A restored after each pair.")
 stop(shot_end)
